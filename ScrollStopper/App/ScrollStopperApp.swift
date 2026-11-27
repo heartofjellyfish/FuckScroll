@@ -58,6 +58,12 @@ struct RootView: View {
             catch { return }
             model.refresh()
         }
+        .task(id: model.focusSession?.deadline) {
+            guard let deadline = model.focusSession?.deadline else { return }
+            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+            catch { return }
+            model.refresh()
+        }
     }
     private func receiveReveal() {
         #if DEBUG && targetEnvironment(simulator)

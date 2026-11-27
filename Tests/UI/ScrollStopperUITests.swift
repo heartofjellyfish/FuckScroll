@@ -26,6 +26,171 @@ final class ScrollStopperUITests: XCTestCase {
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+    func testFocusKeepsLosingRollAndTheJokeDoesNotExit() {
+        launch("--qa-focus", "--qa-home-version", "1")
+        let focus = app.buttons["home.focus"]
+        let settings = app.buttons["home.settings"]
+        XCTAssertTrue(focus.waitForExistence(timeout: 5) && settings.exists)
+        XCTAssertEqual(focus.label, "Focus time")
+        XCTAssertEqual(focus.frame.midY, settings.frame.midY, accuracy: 1)
+        XCTAssertLessThanOrEqual(focus.frame.maxX, settings.frame.minX)
+        XCTAssertGreaterThanOrEqual(focus.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(focus.frame.height, 44)
+        record("focus-home")
+        tap("home.focus")
+        let note = app.staticTexts["focus.exitAllowance"]
+        XCTAssertEqual(note.label, "Leaving early won’t be that easy.")
+        XCTAssertGreaterThanOrEqual(note.frame.minY, app.buttons["focus.start"].frame.maxY)
+        XCTAssertTrue(app.buttons["focus.duration.25"].isSelected)
+        tap("focus.duration.15")
+        XCTAssertTrue(app.buttons["focus.duration.15"].isSelected)
+        record("focus-setup")
+        tap("focus.start")
+        XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 6))
+        XCTAssertNotNil(app.staticTexts["focus.countdown"].label.range(of: #"^(15:00|14:[0-5][0-9])$"#, options: .regularExpression))
+        record("focus-running")
+        tap("focus.end")
+        let firstDie = app.buttons["focus.guess.1"]
+        XCTAssertTrue(firstDie.exists)
+        XCTAssertEqual(app.staticTexts["focus.exitHeading"].label, "Pick a number.")
+        XCTAssertEqual(app.staticTexts["focus.rollOdds"].label, "Match to leave · 1 in 6 · Once a day")
+        XCTAssertEqual(firstDie.label, "1")
+        var previousDie = firstDie
+        for number in 2...6 {
+            let die = app.buttons["focus.guess.\(number)"]
+            XCTAssertTrue(die.isHittable)
+            XCTAssertGreaterThanOrEqual(die.frame.width, 44)
+            XCTAssertEqual(firstDie.frame.midY, die.frame.midY, accuracy: 1)
+            XCTAssertGreaterThan(die.frame.midX, previousDie.frame.midX)
+            previousDie = die
+        }
+        XCTAssertFalse(app.buttons["focus.roll"].isEnabled)
+        tap("focus.forceExit")
+        XCTAssertEqual(app.staticTexts["focus.dialogue"].label, "You asked me to hold the line. I’m holding it.")
+        tap("focus.keepFocusing")
+        XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 5))
+        tap("focus.end")
+        XCTAssertTrue(app.buttons["focus.roll"].exists)
+        let four = app.buttons["focus.guess.4"]
+        let two = app.buttons["focus.guess.2"]
+        let fourSlot = four.frame
+        let twoSlot = two.frame
+        func verifyReturn(_ die: XCUIElement, to slot: CGRect) {
+            let settled = NSPredicate { _, _ in
+                let frame = die.frame
+                return abs(frame.midX - slot.midX) < 0.5 && abs(frame.midY - slot.midY) < 0.5
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: die)],
+                                          timeout: 2), .completed)
+        }
+        tap("focus.guess.4")
+        XCTAssertEqual(app.buttons.matching(identifier: "focus.guess.4").count, 1)
+        XCTAssertTrue(four.isSelected)
+        XCTAssertLessThan(four.frame.midY, fourSlot.midY - 44)
+        XCTAssertEqual(two.frame, twoSlot)
+
+        tap("focus.guess.4")
+        verifyReturn(four, to: fourSlot)
+        XCTAssertFalse(four.isSelected)
+        XCTAssertFalse(app.buttons["focus.roll"].isEnabled)
+
+        tap("focus.guess.4")
+        tap("focus.guess.2")
+        XCTAssertTrue(two.isSelected)
+        XCTAssertLessThan(two.frame.midY, twoSlot.midY - 44)
+        verifyReturn(four, to: fourSlot)
+        XCTAssertFalse(four.isSelected)
+
+        tap("focus.guess.4")
+        verifyReturn(two, to: twoSlot)
+        record("focus-pick-number")
+        tap("focus.roll")
+        XCTAssertTrue(app.staticTexts["focus.rollResult"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["focus.rollResult"].label, "Rejected")
+        XCTAssertEqual(app.staticTexts["focus.rollNumbers"].label, "You picked 4. I rolled 5.")
+        XCTAssertFalse(app.buttons["focus.roll"].exists)
+        record("focus-roll")
+        tap("focus.forceExit")
+        XCTAssertTrue(app.staticTexts["focus.dialogue"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        XCTAssertTrue(app.buttons["focus.keepFocusing"].isHittable)
+        record("focus-dialogue-promise")
+        tap("focus.dialogueReply")
+        XCTAssertEqual(app.staticTexts["focus.dialogue"].label, "This is the hard part. I’m staying with you.")
+        XCTAssertTrue(app.buttons["focus.keepFocusing"].isHittable)
+        record("focus-dialogue-hard-part")
+        tap("focus.dialogueReply")
+        XCTAssertEqual(app.staticTexts["focus.dialogue"].label, "Go delete me.")
+        XCTAssertFalse(app.buttons["focus.dialogueReply"].exists)
+        XCTAssertTrue(app.buttons["focus.keepFocusing"].isHittable)
+        record("focus-dialogue-goodbye")
+        tap("focus.keepFocusing")
+        XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 5))
+        tap("focus.end")
+        XCTAssertEqual(app.staticTexts["focus.rollNumbers"].label, "You picked 4. I rolled 5.")
+        XCTAssertFalse(app.buttons["focus.claimRoll"].exists)
+        XCTAssertFalse(app.buttons["focus.roll"].exists)
+        XCTAssertFalse(app.buttons["focus.resetExit"].exists)
+    }
+    func testMatchingFocusRollCanEndAndSpendsTodayChance() {
+        launch("--qa-focus", "--qa-winning-roll", "--rehearsal-paused")
+        XCTAssertTrue(app.staticTexts["OFF DUTY"].waitForExistence(timeout: 5))
+        tap("home.focus")
+        tap("focus.start")
+        tap("focus.end")
+        tap("focus.guess.3")
+        tap("focus.roll")
+        XCTAssertTrue(app.staticTexts["focus.rollResult"].waitForExistence(timeout: 8))
+        XCTAssertEqual(app.staticTexts["focus.rollResult"].label, "Approved")
+        XCTAssertEqual(app.staticTexts["focus.rollNumbers"].label, "You picked 3. I rolled 3.")
+        record("focus-roll-match")
+        tap("focus.claimRoll")
+        XCTAssertTrue(app.staticTexts["OFF DUTY"].waitForExistence(timeout: 5))
+        tap("home.focus")
+        XCTAssertEqual(app.staticTexts["focus.exitAllowance"].label, "No early exit today.")
+        XCTAssertFalse(app.buttons["focus.resetExit"].exists)
+        record("focus-setup-used")
+        tap("focus.start")
+        tap("focus.end")
+        XCTAssertEqual(app.staticTexts["focus.exitUnavailable"].label, "No early exit today. You’ve got this.")
+        XCTAssertFalse(app.buttons["focus.roll"].exists)
+        record("focus-exit-used")
+    }
+    func testCustomFocusDurationUsesPaperWheels() {
+        launch("--qa-focus")
+        tap("home.focus")
+        tap("focus.duration.custom")
+        let hours = app.descendants(matching: .any).matching(identifier: "focus.custom.hours").firstMatch
+        let minutes = app.descendants(matching: .any).matching(identifier: "focus.custom.minutes").firstMatch
+        XCTAssertTrue(minutes.waitForExistence(timeout: 5))
+        XCTAssertEqual(hours.value as? String, "0")
+        XCTAssertEqual(minutes.value as? String, "25")
+        hours.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        let newHour = NSPredicate(format: "value == %@", "1")
+        let changed = XCTNSPredicateExpectation(predicate: newHour, object: hours)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
+        let center = minutes.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let upOne = center.withOffset(CGVector(dx: 0, dy: -48))
+        let downOne = center.withOffset(CGVector(dx: 0, dy: 48))
+        for (destination, expected) in [(upOne, "26"), (upOne, "27"), (downOne, "26")] {
+            center.press(forDuration: 0.05, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.2)
+            XCTAssertEqual(minutes.value as? String, expected)
+            XCTAssertEqual(hours.value as? String, "1")
+        }
+        tap("focus.custom.deal")
+        XCTAssertTrue(app.buttons["focus.duration.custom"].isSelected)
+        XCTAssertFalse(app.buttons["focus.duration.25"].isSelected)
+        record("focus-custom-selected")
+        tap("focus.duration.custom")
+        XCTAssertEqual(hours.value as? String, "1")
+        XCTAssertEqual(minutes.value as? String, "26")
+        Thread.sleep(forTimeInterval: 0.5)
+        record("focus-custom-duration")
+        tap("focus.custom.deal")
+        tap("focus.start")
+        XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 6))
+        XCTAssertNotNil(app.staticTexts["focus.countdown"].label.range(of: #"^\d+:\d{2}:\d{2}$"#, options: .regularExpression))
+    }
     // Opt-in physical check. Capture only an already-active Screen Time shield.
     func testRednoteShieldAppearanceOnDevice() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["DUCK_CAPTURE_REDNOTE_SHIELD"] == "1")
@@ -77,7 +242,7 @@ final class ScrollStopperUITests: XCTestCase {
     func testBreakTicketCounts() {
         var baseline: CGRect?
         for count in 1...9 {
-            launch("--rehearsal-rest", "-rehearsalCount", String(count))
+            launch("--rehearsal-rest", "--qa-home-version", "1", "-rehearsalCount", String(count))
             let entry = app.buttons["home.rules"]
             XCTAssertTrue(entry.waitForExistence(timeout: 5))
             let first = app.descendants(matching: .any)["break.cell.0"].firstMatch
@@ -92,7 +257,7 @@ final class ScrollStopperUITests: XCTestCase {
                     XCTAssertEqual((left.frame.minX + cell.frame.maxX) / 2, app.frame.midX, accuracy: 1)
                 }
             }
-            let title = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "GO DO LITERALLY ANYTHING.")).firstMatch
+            let title = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "ALGORITHM VS. DUCK.")).firstMatch
             XCTAssertTrue(title.exists)
             let bounds = CGRect(x: entry.frame.midX, y: title.frame.maxY, width: entry.frame.width, height: entry.frame.minY - title.frame.maxY)
             if let baseline { XCTAssertEqual(baseline, bounds) } else { baseline = bounds }
@@ -132,12 +297,12 @@ final class ScrollStopperUITests: XCTestCase {
         XCTAssertEqual(app.buttons["setup.rest.0"].value as? String, "15 min")
         XCTAssertEqual(app.buttons["setup.selectApp"].label, "Change apps")
         record("first-selected")
-        launch("--rehearsal-paused", "--qa-first-duty")
+        launch("--rehearsal-paused", "--qa-first-duty", "--qa-home-version", "1")
         tap("home.wake")
         XCTAssertTrue(app.staticTexts["ON DUTY"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Close the duck. Limits still work."].exists)
         XCTAssertTrue(app.staticTexts["ALGORITHM VS. DUCK."].exists)
-        XCTAssertTrue(app.staticTexts["I like our odds."].exists)
+        XCTAssertTrue(app.staticTexts["They have billions. You have me."].exists)
         record("first-ready")
     }
     func testPutPhoneDownTakesOneAction() {
@@ -148,13 +313,14 @@ final class ScrollStopperUITests: XCTestCase {
         XCTAssertFalse(app.buttons["alternatives.done"].exists)
         record("02-one-action-exit")
     }
-    func testOptionalAlternativeRemembersWaterChoice() {
+    func testOptionalAlternativeCanSelectWater() {
         launch("--welcome", "--preview")
         tap("interruption.alternatives")
         tap("alternatives.option.1")
+        XCTAssertTrue(app.buttons["alternatives.option.1"].isSelected)
         tap("alternatives.done")
-        XCTAssertTrue(app.staticTexts["Hydrate. Overthink later."].waitForExistence(timeout: 5))
-        record("03-water-not-a-generic-reward")
+        XCTAssertTrue(app.buttons["goodbye.close"].waitForExistence(timeout: 5))
+        record("03-water-goodbye")
         tap("goodbye.close")
         XCTAssertTrue(app.buttons["welcome.setup"].waitForExistence(timeout: 5))
     }
@@ -180,9 +346,9 @@ final class ScrollStopperUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["ON DUTY"].waitForExistence(timeout: 5))
     }
     func testOffDutyHomeCanWakeWithoutOpeningLimits() {
-        launch("--rehearsal-paused")
+        launch("--rehearsal-paused", "--qa-home-version", "19")
         XCTAssertTrue(app.staticTexts["OFF DUTY"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["RESTING MY EYES."].exists)
+        XCTAssertTrue(app.staticTexts["OFF DUTY. STILL ADORABLE."].exists)
         XCTAssertFalse(app.buttons["home.rules"].exists)
         XCTAssertTrue(app.buttons["home.connect"].isHittable)
         record("home-paused")
@@ -357,7 +523,7 @@ final class ScrollStopperUITests: XCTestCase {
         let use = app.buttons["setup.usage.0"]
         XCTAssertTrue(use.waitForExistence(timeout: 5))
         var previous = duck.screenshot().pngRepresentation
-        for (field, minutes) in [(use, "10 min"), (app.buttons["setup.rest.0"], "20 min")] {
+        for (field, minutes) in [(use, "10 min"), (app.buttons["setup.rest.0"], "30 min")] {
             field.tap()
             app.buttons[minutes].tap()
             XCTAssertEqual(field.value as? String, minutes)
@@ -415,8 +581,8 @@ final class ScrollStopperUITests: XCTestCase {
         last.tap()
         XCTAssertTrue(app.buttons["Custom"].isHittable)
         record("nine-apps-time-dropdown")
-        app.buttons["45 min"].tap()
-        XCTAssertEqual(last.value as? String, "45 min")
+        app.buttons["1 hour"].tap()
+        XCTAssertEqual(last.value as? String, "1 hour")
         XCTAssertEqual(app.buttons["setup.rest.8"].value as? String, "5 min")
         record("nine-bottom")
         save.tap()
@@ -437,8 +603,11 @@ final class ScrollStopperUITests: XCTestCase {
         app.launch()
         tap("interruption.alternatives")
         tap("alternatives.option.1")
+        XCTAssertEqual(app.buttons["alternatives.option.1"].label, "喝点水。")
+        XCTAssertTrue(app.buttons["alternatives.option.1"].isSelected)
         tap("alternatives.done")
-        XCTAssertTrue(app.staticTexts["先喝水。再内耗。"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["goodbye.close"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["goodbye.close"].label, "走了，鸭。")
         record("10-chinese-water-flow")
         tap("goodbye.close")
         XCTAssertTrue(app.buttons["welcome.setup"].waitForExistence(timeout: 5))
@@ -482,7 +651,7 @@ final class ScrollStopperUITests: XCTestCase {
         app.buttons["简体中文"].tap()
         XCTAssertEqual(language.value as? String, "已收起")
         XCTAssertTrue(app.buttons["settings.help"].label.contains("使用说明"))
-        launch("--settings")
+        launch("--settings", "--rehearsal-paused")
         XCTAssertTrue(app.switches["settings.pause"].waitForExistence(timeout: 5))
         record("ground-rules-off")
     }
@@ -519,7 +688,8 @@ final class ScrollStopperUITests: XCTestCase {
         record("reminder-action")
         XCTAssertTrue(app.buttons["preview.proceed"].label.contains("Drop the phone!!"))
         app.buttons["preview.proceed"].tap()
-        XCTAssertTrue(app.staticTexts["Go say hi."].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["preview.proceed"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).tap()
         tap("settings.editAction")
         action.typeKey("a", modifierFlags: .command)

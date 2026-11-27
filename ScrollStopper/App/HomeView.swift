@@ -8,6 +8,7 @@ struct HomeView: View {
     @State private var lastSelection = Date.distantPast
     @State private var homeVersion = 1
     @State private var selectedHome = false
+    @State private var showFocus = false
     private var canResume: Bool { model.dutyStatus == .off || model.dutyStatus == .starting }
     private var headline: String { model.voice(HomeDuckContent.entries[homeVersion - 1].0, HomeDuckContent.entries[homeVersion - 1].1) }
     private func selectHome() {
@@ -38,6 +39,17 @@ struct HomeView: View {
         lastSelection = Date()
     }
     var body: some View {
+        Group {
+            if let focus = model.focusSession {
+                FocusRunningView(session: focus)
+            } else {
+                regularHome
+            }
+        }
+        .sheet(isPresented: $showFocus) { FocusSetupView() }
+    }
+
+    private var regularHome: some View {
         GeometryReader { geometry in
             Group {
                 VStack(alignment: .leading, spacing: 0) {
@@ -68,9 +80,22 @@ struct HomeView: View {
                             }
                         }
                         Spacer()
-                        Button { model.showSettings = true } label: {
-                            Image(systemName: "slider.horizontal.3").font(.system(size: 23, weight: .black)).frame(width: 44, height: 44)
-                        }.accessibilityLabel(model.voice("Settings", "设置")).accessibilityIdentifier("home.settings")
+                        HStack(spacing: 5) {
+                            if model.canShowFocus {
+                                Button { showFocus = true } label: {
+                                    FocusStopwatch()
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.saving || model.changingFocus)
+                                .accessibilityLabel(model.voice("Focus time", "专注时间"))
+                                .accessibilityIdentifier("home.focus")
+                            }
+                            Button { model.showSettings = true } label: {
+                                Image(systemName: "slider.horizontal.3").font(.system(size: 23, weight: .black)).frame(width: 44, height: 44)
+                            }.accessibilityLabel(model.voice("Settings", "设置")).accessibilityIdentifier("home.settings")
+                        }
                     }.padding(.top, 8)
                     HeroTitle(text: headline, size: min(58, geometry.size.height * 0.076))
                         .padding(.top, 12).accessibilityAddTraits(.isHeader)
@@ -152,6 +177,35 @@ struct HomeView: View {
             guard let end = model.states.values[rule.id]?.cooldownUntil, end > Date() else { return nil }
             return BreakEntry(id: rule.id, token: rule.token, end: end)
         }
+    }
+}
+
+private struct FocusStopwatch: View {
+    var body: some View {
+        Canvas { context, size in
+            let x = size.width / 2
+            let y = size.height / 2
+            // Coordinates and stroke weights are taken from the approved A mockup.
+            let face = Path(ellipseIn: CGRect(x: x - 9.5, y: y - 7.2, width: 19, height: 19))
+            context.stroke(face, with: .color(.ink), lineWidth: 2.55)
+
+            func stroke(_ points: [CGPoint], width: CGFloat) {
+                let path = Path { $0.addLines(points) }
+                context.stroke(path, with: .color(.ink), style: StrokeStyle(
+                    lineWidth: width, lineCap: .round, lineJoin: .round
+                ))
+            }
+
+            stroke([CGPoint(x: x, y: y - 10.5), CGPoint(x: x, y: y - 7.8)], width: 2.3)
+            stroke([CGPoint(x: x - 3, y: y - 12), CGPoint(x: x + 3, y: y - 12)], width: 2.65)
+            stroke([CGPoint(x: x + 6.7, y: y - 6.3), CGPoint(x: x + 8.4, y: y - 8.3)], width: 2.2)
+            stroke([
+                CGPoint(x: x, y: y - 2.7),
+                CGPoint(x: x, y: y + 2.5),
+                CGPoint(x: x + 3.2, y: y + 4.4)
+            ], width: 1.9)
+        }
+        .frame(width: 28, height: 28)
     }
 }
 

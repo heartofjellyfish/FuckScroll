@@ -33,6 +33,9 @@ final class AppModel: ObservableObject {
     @Published var enabled = SharedStore.enabled
     @Published var session = SharedStore.session
     @Published var rules = SharedStore.rules
+    @Published private(set) var focusSession: FocusSession?
+    @Published private(set) var focusExitRoll: FocusExitRoll?
+    @Published private(set) var changingFocus = false
     @Published private var stateUnavailable = false
     @Published private var enablingDuty = false
     var dutyStatus: DutyStatus {
@@ -59,12 +62,23 @@ final class AppModel: ObservableObject {
     }
     var voice: Voice { Voice(language: language) }
     var resting: Bool { session.isResting(at: Date()) }
+    var canShowFocus: Bool { authorized && !stateUnavailable && (!rules.isEmpty || rehearsingFocus) }
+    func canRollFocusExit(at now: Date) -> Bool {
+        FocusTimer.dailyChanceAvailable(lastUsed: focusExitRoll?.rolledAt, at: now)
+    }
+    var rehearsingFocus: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        ProcessInfo.processInfo.arguments.contains("--qa-focus")
+        #else
+        false
+        #endif
+    }
     // Opt-in, in-memory fixtures for UI tests; never grant permission or touch
-    // the real monitoring state. Release builds cannot enter this mode.
+    // the real monitoring state. Only simulator Debug builds have these fixtures.
     var isRehearsal: Bool {
-        #if DEBUG
+        #if DEBUG && targetEnvironment(simulator)
         let args = ProcessInfo.processInfo.arguments
-        return args.contains("--rehearsal-rest") || args.contains("--rehearsal-paused")
+        return args.contains("--rehearsal-rest") || args.contains("--rehearsal-paused") || rehearsingFocus
         #else
         return false
         #endif
@@ -110,10 +124,15 @@ final class AppModel: ObservableObject {
         #endif
     }
     func refresh() {
-        if isRehearsal { session.finishRest(at: Date()); return }
+        if isRehearsal {
+            session.finishRest(at: Date())
+            if let focusSession, focusSession.deadline <= Date() { self.focusSession = nil }
+            return
+        }
         authorized = AuthorizationCenter.shared.authorizationStatus == .approved
         if #available(iOS 26.4, *), AuthorizationCenter.shared.authorizationStatus == .approvedWithDataAccess { authorized = true }
         Monitoring.finishRest()
+        if !isSimulator { try? FocusTimer.reconcile(authorized: authorized) }
         guard let value = try? SharedStore.loadProtection() else {
             stateUnavailable = true
             return
@@ -122,8 +141,73 @@ final class AppModel: ObservableObject {
         rules = value.rules
         states = value.sessions
         enabled = value.enabled
+        focusExitRoll = value.focusExitRoll
+        focusSession = authorized && value.focus.map({ $0.deadline > Date() }) == true ? value.focus : nil
         if let id = states.restingIDs(at: Date()).first { session = states.values[id] ?? SessionState() }
         else { session = states.values.values.first(where: { $0.monitoringError != nil }) ?? SessionState() }
+    }
+    func startFocus(minutes: Int) async -> Bool {
+        guard FocusTimer.minuteRange.contains(minutes), canShowFocus, !changingFocus, !saving else { return false }
+        #if DEBUG && targetEnvironment(simulator)
+        if rehearsingFocus {
+            focusSession = FocusTimer.scheduledSession(activityID: UUID().uuidString, minutes: minutes, apps: [], after: Date())
+            return true
+        }
+        #endif
+        changingFocus = true
+        defer { changingFocus = false }
+        let apps = rules.map(\.token)
+        let started = await Task.detached {
+            try? FocusTimer.start(minutes: minutes, apps: apps)
+        }.value
+        guard let started else {
+            refresh()
+            return false
+        }
+        focusSession = started
+        return true
+    }
+    func rollFocusExit(_ session: FocusSession, guess: Int) async -> Bool {
+        guard !changingFocus else { return false }
+        #if DEBUG && targetEnvironment(simulator)
+        if rehearsingFocus {
+            let now = Date()
+            guard focusSession?.activityID == session.activityID, canRollFocusExit(at: now) else { return false }
+            let face = ProcessInfo.processInfo.arguments.contains("--qa-winning-roll") ? guess : (guess % 6) + 1
+            focusExitRoll = FocusExitRoll(activityID: session.activityID, rolledAt: now, guess: guess, face: face)
+            return true
+        }
+        #endif
+        changingFocus = true
+        defer { changingFocus = false }
+        let rolled = await Task.detached {
+            do { try FocusTimer.rollToExit(session, guess: guess); return true }
+            catch { return false }
+        }.value
+        refresh()
+        return rolled
+    }
+    func endFocus(_ session: FocusSession) async -> Bool {
+        guard !changingFocus else { return false }
+        #if DEBUG && targetEnvironment(simulator)
+        if rehearsingFocus {
+            let now = Date()
+            guard focusSession?.activityID == session.activityID else { return true }
+            if session.deadline > now {
+                guard focusExitRoll?.activityID == session.activityID, focusExitRoll?.won == true else { return false }
+            }
+            focusSession = nil
+            return true
+        }
+        #endif
+        changingFocus = true
+        defer { changingFocus = false }
+        let ended = await Task.detached {
+            do { try FocusTimer.endEarly(session); return true }
+            catch { return false }
+        }.value
+        refresh()
+        return ended || focusSession == nil
     }
     func requestAccess() async {
         guard !authorizing else { return }

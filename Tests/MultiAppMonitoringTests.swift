@@ -172,7 +172,13 @@ import DeviceActivity
         try Monitoring.configure(nine)
         for rule in nine { fire(rule.id) }
         expect(SharedStore.shieldStore.shield.applications?.count == 9, "nine simultaneous breaks fit system monitor budget")
+        try FocusTimer.start(minutes: 25, apps: nine.map(\.token))
+        let fullFocus = SharedStore.protection.focus!
+        expect(DeviceActivityCenter.registrations.count == 19, "one focus timer fits alongside nine mandatory breaks")
         for rule in nine { expire(rule.id) }
+        expect(SharedStore.shieldStore.shield.applications == nil && FocusTimer.store.shield.applications?.count == 9,
+               "mandatory breaks ending never unshield the active focus session")
+        try FocusTimer.end(fullFocus)
         for rule in nine { fire(rule.id); expire(rule.id) }
         expect(DeviceActivityCenter.registrations.count <= 18, "nine rules continue across repeated cycles without monitor leakage")
         expect(!DeviceActivityCenter.cancelledOwnCallback, "capacity cleanup never cancels own callback")
@@ -240,6 +246,7 @@ import DeviceActivity
                Set(DeviceActivityCenter.registrations.keys) == beforeClearMonitors,
                "clear-all during a mandatory break is rejected without changing rules or release")
         expire("A")
+        expire("B")
         Monitoring.finishRest()
         let discardedMonitors = Set(DeviceActivityCenter.registrations.keys)
         try Monitoring.configure([])
@@ -261,6 +268,167 @@ import DeviceActivity
         expect(SharedStore.enabled && SharedStore.rules.count == 1 && current("A").activeMonitor != nil,
                "apps can be selected and monitored again after clearing everything")
         Monitoring.disable()
+        try checkFocus(a: a, b: b)
         print("PASS: \(checks) multi-app checks against production Monitoring with fake system delivery")
+    }
+
+    static func checkFocus(a: AppRule, b: AppRule) throws {
+        try Monitoring.configure([a, b])
+        fire(a.id)
+        let restDeadline = current(a.id).cooldownUntil
+        let usageMonitor = current(b.id).activeMonitor
+        let selection = [a.token, b.token]
+        DeviceActivityCenter.failNext = true
+        do {
+            try FocusTimer.start(minutes: 25, apps: selection)
+            fatalError("focus started without a registered release")
+        } catch DeviceActivityCenter.Failure.injected {}
+        expect(SharedStore.protection.focus == nil && FocusTimer.store.shield.applications == nil,
+               "registration failure never leaves an active focus shield")
+
+        do {
+            try FocusTimer.start(minutes: 15, apps: [a.token])
+            fatalError("started with a stale app list")
+        } catch FocusTimer.Failure.selection {}
+        expect(DeviceActivityCenter.registrations.keys.allSatisfy { !$0.rawValue.hasPrefix("focus.") },
+               "an app list changed since preview cancels the unused registration")
+
+        try FocusTimer.start(minutes: 15, apps: selection)
+        let first = SharedStore.protection.focus!
+        let firstName = DeviceActivityName(first.activityID)
+        let calendar = Calendar.current
+        let registration = DeviceActivityCenter.registrations[firstName]!
+        expect(calendar.date(from: registration.schedule.start)?.addingTimeInterval(900) == first.deadline &&
+               calendar.date(from: registration.schedule.end) == first.deadline && !registration.schedule.repeats &&
+               registration.events.isEmpty, "focus uses a single wall-clock interval without usage thresholds")
+        expect(FocusTimer.store.shield.applications == Set(selection) && current(b.id).activeMonitor == usageMonitor,
+               "focus immediately shields the previewed apps without replacing regular monitoring")
+        try Monitoring.pauseNewMonitoring()
+        expect(!SharedStore.enabled && SharedStore.protection.sessions.values[b.id] == nil &&
+               SharedStore.protection.focus == first && DeviceActivityCenter.registrations[firstName] != nil &&
+               FocusTimer.store.shield.applications == Set(selection) && current(a.id).cooldownUntil == restDeadline,
+               "pausing ordinary limits preserves the focus registration and an existing mandatory break")
+        try Monitoring.configure([a, b])
+        expect(SharedStore.enabled && current(b.id).activeMonitor != nil &&
+               SharedStore.protection.focus == first && DeviceActivityCenter.registrations[firstName] != nil &&
+               FocusTimer.store.shield.applications == Set(selection),
+               "resuming ordinary limits cannot replace or release a running focus")
+        let saved = try JSONDecoder().decode(ProtectionState.self, from: JSONEncoder().encode(SharedStore.protection))
+        expect(saved.focus == first, "the next process can recover the same selection and deadline")
+        do {
+            try FocusTimer.start(minutes: 60, apps: selection)
+            fatalError("a second focus replaced a running focus")
+        } catch FocusTimer.Failure.alreadyRunning {}
+        let earlyCallback = FocusTimer.intervalEnded(firstName, at: first.deadline.addingTimeInterval(-1))
+        expect(earlyCallback && FocusTimer.blocks(b.token) && FocusTimer.store.shield.applications == Set(selection),
+               "an early callback cannot unlock a live focus session")
+        let usedAt = Date()
+        do {
+            try FocusTimer.rollToExit(first, guess: 7, at: usedAt, roll: { fatalError("rolled without a valid guess") })
+            fatalError("an invalid guess used the daily roll")
+        } catch FocusTimer.Failure.invalidGuess {}
+        try FocusTimer.rollToExit(first, guess: 4, at: usedAt, roll: { 2 })
+        try FocusTimer.rollToExit(first, guess: 2, at: usedAt, roll: { fatalError("rerolled the same session") })
+        do {
+            try FocusTimer.endEarly(first, at: usedAt)
+            fatalError("a losing roll allowed exit")
+        } catch FocusTimer.Failure.noWinningRoll {}
+        expect(SharedStore.protection.focusExitRoll?.face == 2 && SharedStore.protection.focusExitRoll?.guess == 4 &&
+               SharedStore.protection.focus == first,
+               "a losing roll keeps the original guess, face and deadline")
+        try FocusTimer.reconcile(authorized: true, at: first.deadline)
+        expect(FocusTimer.store.shield.applications == nil && SharedStore.shieldStore.shield.applications == [a.token]
+               && current(a.id).cooldownUntil == restDeadline && DeviceActivityCenter.registrations[firstName] == nil,
+               "focus expiry releases only focus and preserves the original break deadline")
+        let afterFirstExit = try JSONDecoder().decode(ProtectionState.self, from: JSONEncoder().encode(SharedStore.protection))
+        expect(afterFirstExit.focusExitRoll?.rolledAt == usedAt &&
+               !FocusTimer.dailyChanceAvailable(lastUsed: afterFirstExit.focusExitRoll?.rolledAt, at: usedAt),
+               "the daily roll is spent and survives a restart")
+
+        try FocusTimer.start(minutes: 25, apps: selection, now: usedAt)
+        let second = SharedStore.protection.focus!
+        _ = FocusTimer.intervalEnded(firstName, at: second.deadline)
+        try FocusTimer.endEarly(first, at: usedAt)
+        expect(FocusTimer.store.shield.applications == Set(selection), "stale shutdowns cannot clear a newer session")
+        do {
+            try FocusTimer.rollToExit(second, guess: 2, at: usedAt, roll: { fatalError("rerolled the same day") })
+            fatalError("a second daily roll was allowed")
+        } catch FocusTimer.Failure.earlyExitUsed {}
+        expect(SharedStore.protection.focus == second && FocusTimer.store.shield.applications == Set(selection),
+               "rejecting an early exit preserves the active focus and its deadline")
+        let secondName = DeviceActivityName(second.activityID)
+        DeviceActivityCenter.delivering = secondName
+        _ = FocusTimer.intervalEnded(secondName, at: second.deadline)
+        DeviceActivityCenter.delivering = nil
+        expect(FocusTimer.store.shield.applications == nil && SharedStore.shieldStore.shield.applications == [a.token]
+               && !DeviceActivityCenter.cancelledOwnCallback, "background expiry does not need a main app launch and keeps mandatory rest")
+        try FocusTimer.reconcile(authorized: true, at: second.deadline)
+        expect(SharedStore.protection.focus == nil && DeviceActivityCenter.registrations[secondName] == nil,
+               "resume retires the completed one-shot registration")
+        expect(SharedStore.protection.focusExitRoll?.rolledAt == usedAt, "natural expiry does not move the daily roll")
+        try Monitoring.pauseNewMonitoring()
+        let tomorrow = calendar.dateInterval(of: .day, for: usedAt)!.end
+        try FocusTimer.start(minutes: 15, apps: selection, now: tomorrow)
+        let nextDay = SharedStore.protection.focus!
+        expect(!SharedStore.enabled && SharedStore.protection.sessions.values[b.id] == nil &&
+               FocusTimer.store.shield.applications == Set(selection),
+               "focus can start while ordinary limits are paused")
+        try FocusTimer.rollToExit(nextDay, guess: 4, at: tomorrow, roll: { 4 })
+        try FocusTimer.endEarly(nextDay, at: tomorrow)
+        expect(!SharedStore.enabled && SharedStore.protection.sessions.values[b.id] == nil &&
+               SharedStore.protection.focus == nil && SharedStore.protection.focusExitRoll?.rolledAt == tomorrow &&
+               SharedStore.shieldStore.shield.applications == [a.token],
+               "local midnight restores one roll and a matching guess leaves ordinary limits paused")
+
+        try FocusTimer.start(minutes: 60, apps: selection)
+        let lost = SharedStore.protection.focus!
+        DeviceActivityCenter().stopMonitoring([.init(lost.activityID)])
+        try FocusTimer.reconcile(authorized: true)
+        expect(SharedStore.protection.focus == nil && FocusTimer.store.shield.applications == nil,
+               "if iOS loses the release timer the app recovers instead of keeping an indefinite shield")
+
+        let shortStart = calendar.dateInterval(of: .day, for: tomorrow)!.end
+        try FocusTimer.start(minutes: 1, apps: selection, now: shortStart)
+        let short = SharedStore.protection.focus!
+        let shortName = DeviceActivityName(short.activityID)
+        let schedule = DeviceActivityCenter.registrations[shortName]!.schedule
+        let opening = short.startsAt!
+        expect(opening == shortStart.addingTimeInterval(1) &&
+               short.deadline == opening.addingTimeInterval(60) &&
+               calendar.date(from: schedule.start)?.addingTimeInterval(900) == short.deadline &&
+               calendar.date(from: schedule.end) == short.deadline,
+               "a one-minute focus uses a 15-minute system window that ends at the one-minute deadline")
+        expect(short.remainingSeconds(at: shortStart) == 60 &&
+               short.remainingSeconds(at: opening.addingTimeInterval(0.99)) == 60 &&
+               short.remainingSeconds(at: opening.addingTimeInterval(1)) == 59 &&
+               short.remainingSeconds(at: short.deadline) == 0,
+               "the countdown shows the chosen duration through its opening second and ends at the system deadline")
+        try FocusTimer.rollToExit(short, guess: 4, at: shortStart, roll: { 2 })
+        expect(SharedStore.protection.focusExitRoll?.face == 2 && SharedStore.protection.focus == short &&
+               FocusTimer.store.shield.applications == Set(selection) && current(a.id).cooldownUntil == restDeadline,
+               "a new local day allows a roll and a mismatch preserves both shields")
+        _ = FocusTimer.intervalEnded(shortName, at: short.deadline)
+        expect(FocusTimer.store.shield.applications == nil && !SharedStore.enabled &&
+               SharedStore.shieldStore.shield.applications == [a.token],
+               "short focus expiry leaves ordinary limits paused and the existing break shield in place")
+        try FocusTimer.reconcile(authorized: true, at: short.deadline)
+
+        for invalid in [0, 1441] {
+            do {
+                try FocusTimer.start(minutes: invalid, apps: selection)
+                fatalError("an out-of-range manual duration was accepted")
+            } catch FocusTimer.Failure.selection {}
+        }
+        try FocusTimer.start(minutes: 1440, apps: selection)
+        let fullDay = SharedStore.protection.focus!
+        let fullDaySchedule = DeviceActivityCenter.registrations[.init(fullDay.activityID)]!.schedule
+        expect(calendar.date(from: fullDaySchedule.start)?.addingTimeInterval(86400) == fullDay.deadline,
+               "a maximum-length custom focus keeps the full requested duration")
+        expire(a.id)
+        expect(SharedStore.shieldStore.shield.applications == nil && FocusTimer.store.shield.applications == Set(selection) &&
+               SharedStore.protection.focus == fullDay && !SharedStore.enabled,
+               "a mandatory break can end during focus without releasing focus or resuming ordinary limits")
+        try FocusTimer.end(fullDay)
+        Monitoring.disable()
     }
 }

@@ -13,7 +13,7 @@ final class ActivityMonitor: DeviceActivityMonitor {
         Monitoring.reachedThreshold(event: event, activity: activity)
     }
     override func intervalDidEnd(for activity: DeviceActivityName) {
-        if ReminderTrial.intervalEnded(activity) { return }
+        if FocusTimer.intervalEnded(activity) || ReminderTrial.intervalEnded(activity) { return }
         #if DEBUG
         if activity.rawValue.hasPrefix(UsageProbe.prefix) {
             UsageProbe.record("interval-end", activity: activity.rawValue)

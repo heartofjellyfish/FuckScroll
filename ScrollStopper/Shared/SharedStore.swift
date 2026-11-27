@@ -40,6 +40,8 @@ struct ProtectionState: Codable {
     var rules: [AppRule] = []
     var sessions = UsageSessions()
     var enabled = false
+    var focus: FocusSession?
+    var focusExitRoll: FocusExitRoll?
 }
 
 enum SharedStore {
@@ -152,6 +154,11 @@ enum Monitoring {
         let components: Set<Calendar.Component> = [.calendar, .timeZone, .year, .month, .day, .hour, .minute, .second]
         return DeviceActivitySchedule(intervalStart: Calendar.current.dateComponents(components, from: start), intervalEnd: Calendar.current.dateComponents(components, from: start.addingTimeInterval(TimeInterval(minutes * 60))), repeats: false)
     }
+    static func releaseWindow(ending deadline: Date, after minutes: Int) -> DeviceActivitySchedule {
+        // Short sessions start shielding during an already-open interval.
+        let windowMinutes = max(15, minutes)
+        return window(start: deadline.addingTimeInterval(-TimeInterval(windowMinutes * 60)), minutes: windowMinutes)
+    }
     static func appOpened() throws {}
     static func appClosed() {}
 
@@ -228,11 +235,8 @@ enum Monitoring {
                 }
                 state.usageRun = nil
                 let start = Date(timeIntervalSince1970: ceil(began.timeIntervalSince1970))
-                // For short rests, register an already-open 15-minute interval whose end
-                // is the requested release time. Shielding starts only after registration.
-                let windowMinutes = max(15, rule.restMinutes)
-                let windowStart = start.addingTimeInterval(-TimeInterval((windowMinutes - rule.restMinutes) * 60))
-                try DeviceActivityCenter().startMonitoring(.init(release), during: window(start: windowStart, minutes: windowMinutes))
+                let deadline = start.addingTimeInterval(TimeInterval(rule.restMinutes * 60))
+                try DeviceActivityCenter().startMonitoring(.init(release), during: releaseWindow(ending: deadline, after: rule.restMinutes))
                 state.beginRest(at: start, minutes: rule.restMinutes)
                 state.shieldEdition = value.edition(for: id, at: start)
                 state.cooldownMonitor = release
@@ -387,7 +391,9 @@ enum Monitoring {
             value.enabled = false
             value.sessions = UsageSessions()
             guard SharedStore.persist(value) else { return }
-            DeviceActivityCenter().stopMonitoring()
+            let center = DeviceActivityCenter()
+            let activities = center.activities.filter { $0.rawValue.hasPrefix(prefix) || $0.rawValue.hasPrefix("rest.") }
+            if !activities.isEmpty { center.stopMonitoring(activities) }
             SharedStore.updateShield(value)
         }
     }

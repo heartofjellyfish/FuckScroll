@@ -4,3 +4,4 @@
 - Carry over the principles across Qi’s apps. Treat the duck, comic art, exact colors, and specific control placements as decisions for this app. Follow the latest explicit feedback for the surface being changed.
 - When Qi approves a new direction, update the relevant preference with its scope and an example. Treat one-off experiments as provisional until confirmed.
 - The README and older product decision entries describe earlier prototypes. Verify current product behavior against the shipping code and release state before designing, testing, or making a store claim.
+- After validating a working Duck on Duty app change, build and install the signed Debug version on Qi’s paired iPhone whenever it is available. Use a build number newer than the last device build. Confirm installation in the handoff, or report the specific blocker if the phone is unavailable.

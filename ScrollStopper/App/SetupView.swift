@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import FamilyControls
 import ManagedSettings
 
@@ -515,26 +516,7 @@ private struct NegotiationTimeView: View {
                         .accessibilityIdentifier("customTime.cancel")
                 }
 
-                HStack(spacing: 16) {
-                    Text(model.voice("Hours", "小时")).frame(maxWidth: .infinity)
-                    Text(model.voice("Minutes", "分钟")).frame(maxWidth: .infinity)
-                }
-                .font(.custom("AvenirNextCondensed-DemiBold", size: 18))
-                .padding(.horizontal, 20).padding(.top, 4)
-
-                HStack(spacing: 16) {
-                    PaperTimeWheel(value: $hours, values: 0...24,
-                                   label: model.voice("Hours", "小时"), identifier: "customTime.hours")
-                    PaperTimeWheel(value: $minutes, values: 0...59,
-                                   label: model.voice("Minutes", "分钟"), identifier: "customTime.minutes")
-                        .disabled(hours == 24).opacity(hours == 24 ? 0.35 : 1)
-                }
-                .padding(.horizontal, 20)
-                .background(alignment: .center) {
-                    RoundedRectangle(cornerRadius: 4).fill(Color.duckYellow).frame(height: 52)
-                        .overlay(alignment: .top) { InkRule(variant: 1, weight: 1) }
-                        .overlay(alignment: .bottom) { InkRule(variant: 2, weight: 1) }
-                }
+                PaperDurationWheels(hours: $hours, minutes: $minutes, idPrefix: "customTime")
 
                 VStack(spacing: 8) {
                     if let inputError {
@@ -582,10 +564,45 @@ private struct NegotiationTimeView: View {
             hours = initial / 60
             minutes = initial % 60
         }
-        .onChange(of: hours) { _, next in
-            if next == 24 { minutes = 0 }
-        }
         .onChange(of: total) { _, _ in inputError = nil }
+    }
+}
+
+struct PaperDurationWheels: View {
+    @EnvironmentObject private var model: AppModel
+    @Binding var hours: Int
+    @Binding var minutes: Int
+    let idPrefix: String
+
+    var body: some View {
+        let hoursLabel = model.voice("Hours", "小时")
+        let minutesLabel = model.voice("Minutes", "分钟")
+        let maximumHours = ScrollPolicy.minuteRange.upperBound / 60
+        VStack(spacing: 0) {
+            HStack(spacing: 16) {
+                Text(hoursLabel).frame(maxWidth: .infinity)
+                Text(minutesLabel).frame(maxWidth: .infinity)
+            }
+            .font(.custom("AvenirNextCondensed-DemiBold", size: 18))
+            .padding(.horizontal, 20).padding(.top, 4)
+
+            HStack(spacing: 16) {
+                PaperTimeWheel(value: $hours, values: 0...maximumHours,
+                               label: hoursLabel, identifier: "\(idPrefix).hours")
+                PaperTimeWheel(value: $minutes, values: 0...59,
+                               label: minutesLabel, identifier: "\(idPrefix).minutes")
+                    .disabled(hours == maximumHours).opacity(hours == maximumHours ? 0.35 : 1)
+            }
+            .padding(.horizontal, 20)
+            .background(alignment: .center) {
+                RoundedRectangle(cornerRadius: 4).fill(Color.duckYellow).frame(height: 52)
+                    .overlay(alignment: .top) { InkRule(variant: 1, weight: 1) }
+                    .overlay(alignment: .bottom) { InkRule(variant: 2, weight: 1) }
+            }
+        }
+        .onChange(of: hours) { _, next in
+            if next == maximumHours { minutes = 0 }
+        }
     }
 }
 
@@ -594,51 +611,171 @@ private struct PaperTimeWheel: View {
     let values: ClosedRange<Int>
     let label: String
     let identifier: String
-    @State private var position: Int?
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        PaperWheelScroll(value: $value, values: values)
+            .frame(height: PaperWheelScrollView.rowHeight * 5)
+            .sensoryFeedback(.selection, trigger: value)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label).accessibilityValue(String(value))
+            .accessibilityIdentifier(identifier)
+            .accessibilityAdjustableAction { direction in
+                guard isEnabled else { return }
+                switch direction {
+                case .increment: value = min(values.upperBound, value + 1)
+                case .decrement: value = max(values.lowerBound, value - 1)
+                @unknown default: break
+                }
+            }
+    }
+}
+
+private struct PaperWheelScroll: UIViewRepresentable {
+    @Binding var value: Int
+    let values: ClosedRange<Int>
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                ForEach(Array(values), id: \.self) { number in
-                    Text(String(number))
-                        .font(TypeStyle.headline(number == value ? 45 : 30))
-                        .foregroundStyle(Color.ink.opacity(number == value ? 1 : abs(number - value) == 1 ? 0.4 : 0.16))
-                        .frame(maxWidth: .infinity).frame(height: 48)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            guard isEnabled else { return }
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { position = number }
-                        }
-                        .id(number)
-                }
-            }.scrollTargetLayout()
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> PaperWheelScrollView {
+        let wheel = PaperWheelScrollView(values: values)
+        wheel.delegate = context.coordinator
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
+        tap.require(toFail: wheel.panGestureRecognizer)
+        wheel.addGestureRecognizer(tap)
+        return wheel
+    }
+
+    func updateUIView(_ wheel: PaperWheelScrollView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.control = self
+        wheel.isUserInteractionEnabled = isEnabled
+
+        // The wheel owns its position throughout a drag and its deceleration.
+        // Only external selection changes should reposition it here.
+        if coordinator.selection != value {
+            let animate = coordinator.selection != nil && isEnabled && !reduceMotion
+            coordinator.selection = value
+            wheel.setContentOffset(CGPoint(x: 0, y: wheel.offset(for: value)), animated: animate)
+            wheel.updateAppearance()
         }
-        .safeAreaPadding(.vertical, 96)
-        .scrollIndicators(.hidden)
-        .scrollDisabled(!isEnabled)
-        .scrollTargetBehavior(.viewAligned)
-        .scrollPosition(id: $position, anchor: .center)
-        .frame(height: 240)
-        .onAppear { position = value }
-        .onChange(of: position) { _, next in
-            if isEnabled, let next { value = next }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var control: PaperWheelScroll
+        var selection: Int?
+
+        init(_ control: PaperWheelScroll) { self.control = control }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            (scrollView as? PaperWheelScrollView)?.updateAppearance()
         }
-        .onChange(of: value) { _, next in
-            if position != next { position = next }
+
+        func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                       targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+            guard let wheel = scrollView as? PaperWheelScrollView, control.isEnabled else { return }
+            let current = wheel.contentOffset.y
+            let coast = PaperWheelScrollView.rowHeight * 3
+            let target = min(current + coast, max(current - coast, targetContentOffset.pointee.y))
+            let number = wheel.number(at: control.reduceMotion ? current : target)
+            targetContentOffset.pointee.y = wheel.offset(for: number)
+            commit(number)
         }
-        .sensoryFeedback(.selection, trigger: value)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label).accessibilityValue(String(value))
-        .accessibilityIdentifier(identifier)
-        .accessibilityAdjustableAction { direction in
-            guard isEnabled else { return }
-            switch direction {
-            case .increment: value = min(values.upperBound, value + 1)
-            case .decrement: value = max(values.lowerBound, value - 1)
-            @unknown default: break
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { settle(scrollView) }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            settle(scrollView)
+        }
+
+        private func settle(_ scrollView: UIScrollView) {
+            guard let wheel = scrollView as? PaperWheelScrollView, control.isEnabled else { return }
+            let number = wheel.number(at: wheel.contentOffset.y)
+            commit(number)
+            let offset = wheel.offset(for: number)
+            if abs(wheel.contentOffset.y - offset) > 0.25 {
+                wheel.setContentOffset(CGPoint(x: 0, y: offset), animated: !control.reduceMotion)
             }
+        }
+
+        @objc func tapped(_ tap: UITapGestureRecognizer) {
+            guard let wheel = tap.view as? PaperWheelScrollView, control.isEnabled else { return }
+            let number = wheel.number(at: tap.location(in: wheel).y - PaperWheelScrollView.rowHeight * 2.5)
+            commit(number)
+            wheel.setContentOffset(CGPoint(x: 0, y: wheel.offset(for: number)), animated: !control.reduceMotion)
+        }
+
+        private func commit(_ number: Int) {
+            selection = number
+            if control.value != number { control.value = number }
+        }
+    }
+}
+
+private final class PaperWheelScrollView: UIScrollView {
+    static let rowHeight: CGFloat = 48
+    private let values: ClosedRange<Int>
+    private let rows: [UILabel]
+
+    init(values: ClosedRange<Int>) {
+        self.values = values
+        rows = values.map { number in
+            let row = UILabel()
+            row.text = String(number)
+            row.textAlignment = .center
+            row.font = UIFont(name: "AvenirNextCondensed-Heavy", size: 45) ?? .systemFont(ofSize: 45, weight: .black)
+            row.textColor = UIColor(Color.ink)
+            row.isAccessibilityElement = false
+            return row
+        }
+        super.init(frame: .zero)
+        contentSize = CGSize(width: 0, height: CGFloat(rows.count + 4) * Self.rowHeight)
+        contentInsetAdjustmentBehavior = .never
+        showsVerticalScrollIndicator = false
+        showsHorizontalScrollIndicator = false
+        bounces = false
+        scrollsToTop = false
+        decelerationRate = .fast
+        accessibilityElementsHidden = true
+        rows.forEach(addSubview)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if contentSize.width != bounds.width {
+            contentSize.width = bounds.width
+            for (index, row) in rows.enumerated() {
+                row.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: Self.rowHeight)
+                row.center = CGPoint(x: bounds.midX, y: (CGFloat(index) + 2.5) * Self.rowHeight)
+            }
+        }
+        updateAppearance()
+    }
+
+    func offset(for number: Int) -> CGFloat {
+        CGFloat(number - values.lowerBound) * Self.rowHeight
+    }
+
+    func number(at offset: CGFloat) -> Int {
+        min(values.upperBound, max(values.lowerBound, values.lowerBound + Int((offset / Self.rowHeight).rounded())))
+    }
+
+    func updateAppearance() {
+        let position = contentOffset.y / Self.rowHeight
+        for (index, row) in rows.enumerated() {
+            let distance = abs(CGFloat(index) - position)
+            row.isHidden = distance >= 3
+            guard !row.isHidden else { continue }
+            let focus = max(0, 1 - distance)
+            let scale = (30 + 15 * focus) / 45
+            row.transform = CGAffineTransform(scaleX: scale, y: scale)
+            row.alpha = distance < 1 ? 0.4 + 0.6 * focus : max(0.16, 0.4 - 0.24 * (distance - 1))
         }
     }
 }
