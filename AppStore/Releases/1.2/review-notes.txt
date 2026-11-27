@@ -1,0 +1,10 @@
+App Blocker – Duck on Duty 1.2 (101), iPhone. Home Screen name: Scroll Stopper.
+No sign-in, purchases, advertising, or analytics. Settings, Screen Time tokens, and timers stay on the device.
+
+To test the new Focus Time on a physical iPhone:
+1. Tap Select apps, grant individual Screen Time access, select an installed app in Apple's picker, then save the limits.
+2. Tap the stopwatch on the Home screen. Select Custom, set 1 minute, and tap Deal, then Start focus.
+3. Open the selected app to see the Screen Time shield. When focus expires, it removes the focus restriction. Any independent per-app break remains in place.
+4. Start a longer focus session and tap End focus. Guess a number and tap Roll it. Each face is equally likely. Matching allows the user to end the session early. One roll is available per local calendar day. There are no stakes, prizes, or payments.
+
+Per-app limits also work independently. To test, set a short Use for limit and open the selected app until iOS reports that the threshold was reached. Use the system shield button to leave the blocked app.

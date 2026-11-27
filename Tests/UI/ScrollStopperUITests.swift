@@ -152,9 +152,13 @@ final class ScrollStopperUITests: XCTestCase {
         record("focus-setup-used")
         tap("focus.start")
         tap("focus.end")
-        XCTAssertEqual(app.staticTexts["focus.exitUnavailable"].label, "No early exit today. You’ve got this.")
+        XCTAssertEqual(app.staticTexts["focus.exitUnavailable"].label, "No early exit today.")
+        XCTAssertTrue(app.staticTexts["focus.exitCountdown"].exists)
+        XCTAssertTrue(app.buttons["focus.keepFocusing"].isHittable)
         XCTAssertFalse(app.buttons["focus.roll"].exists)
         record("focus-exit-used")
+        tap("focus.keepFocusing")
+        XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 5))
     }
     func testCustomFocusDurationUsesPaperWheels() {
         launch("--qa-focus")

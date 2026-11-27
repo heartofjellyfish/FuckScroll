@@ -217,17 +217,7 @@ struct FocusRunningView: View {
 
     private var ticket: some View {
         VStack(spacing: 4) {
-            TimelineView(.periodic(from: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970)), by: 1)) { context in
-                let seconds = session.remainingSeconds(at: context.date)
-                let locale = Locale(identifier: model.language.code)
-                let clock = seconds >= 3600
-                    ? String(format: "%d:%02d:%02d", locale: locale, seconds / 3600, seconds / 60 % 60, seconds % 60)
-                    : String(format: "%d:%02d", locale: locale, seconds / 60, seconds % 60)
-                Text(clock)
-                    .font(TypeStyle.headline(55)).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.6)
-                    .accessibilityIdentifier("focus.countdown")
-            }
+            FocusCountdown(session: session, identifier: "focus.countdown")
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     blockedLabel
@@ -248,6 +238,26 @@ struct FocusRunningView: View {
 
     private var blockedLabel: some View {
         Text(model.voice("BLOCKED", "已拦截")).font(TypeStyle.label(10)).tracking(0.9)
+    }
+}
+
+private struct FocusCountdown: View {
+    @EnvironmentObject private var model: AppModel
+    let session: FocusSession
+    let identifier: String
+
+    var body: some View {
+        TimelineView(.periodic(from: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970)), by: 1)) { context in
+            let seconds = session.remainingSeconds(at: context.date)
+            let locale = Locale(identifier: model.language.code)
+            let clock = seconds >= 3600
+                ? String(format: "%d:%02d:%02d", locale: locale, seconds / 3600, seconds / 60 % 60, seconds % 60)
+                : String(format: "%d:%02d", locale: locale, seconds / 60, seconds % 60)
+            Text(clock)
+                .font(TypeStyle.headline(55)).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .accessibilityIdentifier(identifier)
+        }
     }
 }
 
@@ -385,8 +395,7 @@ private struct FocusExitView: View {
                     .accessibilityHidden(true)
             }
             VStack(spacing: 1) {
-                InkButton(title: model.voice("Keep focusing", "继续专注")) { dismiss() }
-                    .accessibilityIdentifier("focus.keepFocusing")
+                keepFocusingButton
                 if let reply = scene.reply {
                     FocusTextAction(title: reply.title) { dialogueStep = reply.step }
                         .id(reply.step)
@@ -402,7 +411,7 @@ private struct FocusExitView: View {
         return VStack(spacing: 10) {
             if showTable {
                 dealerHeading
-                dealerTable
+                dealerTable { tableContents }
                     .padding(.horizontal, -10)
                 if let result, !rolling {
                     if result.won {
@@ -415,8 +424,7 @@ private struct FocusExitView: View {
                         }
                         .accessibilityIdentifier("focus.claimRoll")
                     } else {
-                        InkButton(title: model.voice("Keep focusing", "继续专注")) { dismiss() }
-                            .accessibilityIdentifier("focus.keepFocusing")
+                        keepFocusingButton
                     }
                 } else {
                     InkButton(title: revealingRoll || stamping ? model.voice("Rolling…", "骰子在滚……")
@@ -429,14 +437,8 @@ private struct FocusExitView: View {
                     .accessibilityIdentifier(rolling ? "focus.rolling" : "focus.roll")
                 }
             } else {
-                Text(model.voice("Early exit?", "想提前走？"))
-                    .font(TypeStyle.headline(36)).accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("focus.exitHeading")
-                Text(model.voice("No early exit today. You’ve got this.", "今天不能提前结束了。你撑得住。"))
-                    .font(supportingFont)
-                    .multilineTextAlignment(.center)
-                    .accessibilityIdentifier("focus.exitUnavailable")
+                closedDesk
+                keepFocusingButton
             }
             if actionFailed {
                 Text(model.voice("That didn’t work. Try again.", "没成功，请再试一次。"))
@@ -459,6 +461,31 @@ private struct FocusExitView: View {
             }
             .allowsHitTesting(false)
         }
+    }
+
+    private var closedDesk: some View {
+        VStack(spacing: 8) {
+            Text(model.voice("No early exit today.", "今天不能提前结束了。"))
+                .font(TypeStyle.headline(42))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("focus.exitUnavailable")
+            dealerTable(shrugging: true) {
+                VStack(spacing: 0) {
+                    Text(model.voice("FOCUS ON", "专注中")).font(TypeStyle.label(11)).tracking(0.7)
+                    FocusCountdown(session: session, identifier: "focus.exitCountdown")
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 28)
+            }
+            .padding(.horizontal, -10)
+        }
+    }
+
+    private var keepFocusingButton: some View {
+        InkButton(title: model.voice("Keep focusing", "继续专注")) { dismiss() }
+            .accessibilityIdentifier("focus.keepFocusing")
     }
 
     private var dealerHeading: some View {
@@ -540,7 +567,8 @@ private struct FocusExitView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private var dealerTable: some View {
+    private func dealerTable<Content: View>(shrugging: Bool = false, @ViewBuilder content: () -> Content) -> some View {
+        let tabletopContent = content()
         let artworkBottom: CGFloat = 225
         let tabletopOrigin: CGFloat = 181
         let tabletopHeight: CGFloat = 186
@@ -560,9 +588,15 @@ private struct FocusExitView: View {
             let top = artworkBottom - height
 
             ZStack(alignment: .topLeading) {
-                dealerArtwork(restingArtwork, liftingCup: liftingCup)
-                    .frame(width: width, height: height)
-                    .offset(x: leading, y: top)
+                Group {
+                    if shrugging {
+                        Image("FocusDealerShrug").resizable().accessibilityHidden(true)
+                    } else {
+                        dealerArtwork(restingArtwork, liftingCup: liftingCup)
+                    }
+                }
+                .frame(width: width, height: height)
+                .offset(x: leading, y: top)
 
                 FocusTableSurface().fill(
                     LinearGradient(colors: [
@@ -589,38 +623,53 @@ private struct FocusExitView: View {
                 .frame(height: tabletopHeight)
                 .offset(y: tabletopOrigin)
 
-                ZStack {
+                if shrugging {
+                    let signWidth = min(184, geometry.size.width * 0.49)
+                    let signHeight = signWidth * 0.5
+                    let signBase = tabletopOrigin + 53
                     FocusContactShadow()
-                        .frame(width: width * 0.22, height: 14)
-                        .position(x: leading + width * 0.13, y: top + height * 0.975 + 2)
-                    if !liftingCup {
-                        FocusCupSeatShadow()
-                            .frame(width: width, height: height)
-                            .position(x: leading + width / 2, y: top + height / 2)
+                        .frame(width: signWidth, height: 10)
+                        .position(x: geometry.size.width / 2, y: signBase - 2)
+                    Image("FocusClosedNopeSign")
+                        .resizable().scaledToFit()
+                        .frame(width: signWidth, height: signHeight)
+                        .position(x: geometry.size.width / 2, y: signBase - signHeight / 2)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                } else {
+                    ZStack {
+                        FocusContactShadow()
+                            .frame(width: width * 0.22, height: 14)
+                            .position(x: leading + width * 0.13, y: top + height * 0.975 + 2)
+                        if !liftingCup {
+                            FocusCupSeatShadow()
+                                .frame(width: width, height: height)
+                                .position(x: leading + width / 2, y: top + height / 2)
+                        }
                     }
-                }
-                .mask(alignment: .top) {
-                    FocusTableSurface().frame(height: tabletopHeight).offset(y: tabletopOrigin)
-                }
+                    .mask(alignment: .top) {
+                        FocusTableSurface().frame(height: tabletopHeight).offset(y: tabletopOrigin)
+                    }
 
-                ZStack {
-                    dealerArtwork(restingArtwork, liftingCup: liftingCup)
-                        .mask { FocusDealerTableContacts(seated: !liftingCup) }
-                    FocusCupSeatRim().opacity(liftingCup ? 0 : 1)
+                    ZStack {
+                        dealerArtwork(restingArtwork, liftingCup: liftingCup)
+                            .mask { FocusDealerTableContacts(seated: !liftingCup) }
+                        FocusCupSeatRim().opacity(liftingCup ? 0 : 1)
+                    }
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showDealerReaction)
+                    .frame(width: width, height: height)
+                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                    .offset(x: leading, y: top)
+                    .mask(alignment: .top) {
+                        // Include the outside edge of the ink stroke where the elbow overlaps it.
+                        FocusTableSurface()
+                            .overlay { FocusTableSurface().stroke(lineWidth: 3) }
+                            .frame(height: tabletopHeight)
+                            .offset(y: tabletopOrigin)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showDealerReaction)
-                .frame(width: width, height: height)
-                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-                .offset(x: leading, y: top)
-                .mask(alignment: .top) {
-                    // Include the outside edge of the ink stroke where the elbow overlaps it.
-                    FocusTableSurface()
-                        .overlay { FocusTableSurface().stroke(lineWidth: 3) }
-                        .frame(height: tabletopHeight)
-                        .offset(y: tabletopOrigin)
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
 
                 if cupRattling {
                     FocusCupRattle().stroke(Color.ink, style: StrokeStyle(lineWidth: 2, lineCap: .round))
@@ -630,7 +679,7 @@ private struct FocusExitView: View {
                         .accessibilityHidden(true)
                 }
 
-                tableContents
+                tabletopContent
                     .frame(width: geometry.size.width, height: tabletopHeight)
                     .anchorPreference(key: StampAnchors.self, value: .bounds) { [.tabletop: $0] }
                     .offset(y: tabletopOrigin)
