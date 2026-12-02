@@ -23,7 +23,10 @@ final class AppModel: ObservableObject {
     @Published var states = UsageSessions()
     @Published var limit = ScrollPolicy.defaultUsage
     @Published var breaks: [ApplicationToken: Int] = [:]
-    @Published var showSetup = false
+    @AppStorage("openTimerRuleID") var openTimerRuleID = ""
+    @Published var showSetup = false {
+        didSet { if !showSetup { openTimerRuleID = "" } }
+    }
     @Published var showSettings = false
     @Published var interruption: InterruptionMode?
     @Published var error: String?
@@ -38,6 +41,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var changingFocus = false
     @Published private var stateUnavailable = false
     @Published private var enablingDuty = false
+    private(set) var activeSince: Date?
+    func recordForeground(_ active: Bool, now: Date = Date()) {
+        activeSince = active ? (activeSince ?? now) : nil
+    }
+
+    private var restoringUsage = false
     var dutyStatus: DutyStatus {
         if enablingDuty { return .starting }
         if stateUnavailable { return .check }
@@ -99,6 +108,9 @@ final class AppModel: ObservableObject {
         }
         if !isRehearsal && !isSimulator { Monitoring.migrateIfNeeded() }
         refresh()
+        if onboarded, rules.contains(where: { $0.id == openTimerRuleID }) {
+            showSetup = true
+        }
         #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--welcome") { onboarded = false }
@@ -129,10 +141,13 @@ final class AppModel: ObservableObject {
             if let focusSession, focusSession.deadline <= Date() { self.focusSession = nil }
             return
         }
-        authorized = AuthorizationCenter.shared.authorizationStatus == .approved
-        if #available(iOS 26.4, *), AuthorizationCenter.shared.authorizationStatus == .approvedWithDataAccess { authorized = true }
+        let permission = AuthorizationCenter.shared.authorizationStatus
+        authorized = permission == .approved
+        if #available(iOS 26.4, *), permission == .approvedWithDataAccess { authorized = true }
         Monitoring.finishRest()
-        if !isSimulator { try? FocusTimer.reconcile(authorized: authorized) }
+        // Screen Time publishes notDetermined first, even on a cold launch
+        // with an existing grant. It cannot establish that access was revoked.
+        if !isSimulator, permission != .notDetermined { try? FocusTimer.reconcile(authorized: authorized) }
         guard let value = try? SharedStore.loadProtection() else {
             stateUnavailable = true
             return
@@ -217,8 +232,19 @@ final class AppModel: ObservableObject {
         }
         authorizing = true
         defer { authorizing = false }
-        do { try await AuthorizationCenter.shared.requestAuthorization(for: .individual); refresh() }
+        do {
+            try await AuthorizationCenter.shared.requestAuthorization(for: .individual)
+            refresh()
+            await restoreUsageMonitoring()
+        }
         catch { self.error = voice("Screen Time access wasn’t granted. You can try again whenever you’re ready.", "没有获得屏幕使用时间权限。准备好以后可以再试。") }
+    }
+    func restoreUsageMonitoring() async {
+        guard authorized, enabled, !stateUnavailable, !isSimulator, !restoringUsage else { return }
+        restoringUsage = true
+        defer { restoringUsage = false }
+        await Task.detached(priority: .utility) { Monitoring.restoreMissingUsageMonitors() }.value
+        refreshUsageIfChanged()
     }
     func edit(_ rule: AppRule? = nil) {
         breaks = Dictionary(uniqueKeysWithValues: rules.map { ($0.token, $0.restMinutes) })
@@ -232,6 +258,15 @@ final class AppModel: ObservableObject {
     func state(for token: ApplicationToken) -> SessionState {
         guard let id = rules.first(where: { $0.token == token })?.id else { return SessionState() }
         return states.values[id] ?? SessionState()
+    }
+    func countedUsageMinutes(for state: SessionState, at now: Date) -> Int? {
+        guard enabled, authorized, !stateUnavailable,
+              state.activeMonitor != nil, state.monitoringError == nil else { return nil }
+        return state.countedUsageMinutes(at: now)
+    }
+    func refreshUsageIfChanged() {
+        guard let latest = try? SharedStore.loadProtection().sessions, latest != states else { return }
+        states = latest
     }
     func saveEmptySelectionIfNeeded() {
         guard !rules.isEmpty, selection.applicationTokens.isEmpty,
@@ -289,7 +324,9 @@ final class AppModel: ObservableObject {
         refresh()
         guard !stateUnavailable else { error = Monitoring.ConfigurationError.storage.localizedDescription; return }
         // Re-reading a paused snapshot must never implicitly resume it.
-        if dutyStatus == .check && enabled && authorized { setDuty(true) }
+        guard dutyStatus == .check, enabled else { return }
+        if authorized { setDuty(true) }
+        else { edit() }
     }
     func setDuty(_ turnOn: Bool) {
         guard !saving else { return }

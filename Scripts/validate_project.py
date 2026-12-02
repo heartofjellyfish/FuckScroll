@@ -16,7 +16,7 @@ for name in ['ScrollStopper', *points]:
     if name in points:
         assert info['NSExtension']['NSExtensionPointIdentifier'] == points[name], name
         assert info['NSExtension']['NSExtensionPrincipalClass'] == f'$(PRODUCT_MODULE_NAME).{name}', name
-for metadata in (root / 'ScrollStopper/Resources/Assets.xcassets').glob('*/Contents.json'):
+for metadata in (root / 'ScrollStopper/Resources').glob('*.xcassets/*/Contents.json'):
     for image in json.loads(metadata.read_text()).get('images', []):
         if 'filename' in image: assert (metadata.parent / image['filename']).exists(), image
 privacy = plistlib.loads((root / 'ScrollStopper/Resources/PrivacyInfo.xcprivacy').read_bytes())

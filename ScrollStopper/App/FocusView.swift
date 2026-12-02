@@ -5,32 +5,103 @@ import FamilyControls
 
 struct FocusSetupView: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let dismiss: () -> Void
+    @State private var dismissMotion = CardDismissMotion()
     @State private var minutes = FocusTimer.defaultMinutes
     @State private var startFailed = false
     @State private var editingDuration = false
+    @AppStorage("nextFocusDuckPose") private var nextDuckPose = 0
+    @State private var duckPose: Int?
+    private let duckHeight: CGFloat = 220
+    // Each drawing meets the card at its own forearm contact point.
+    private let duckPoses: [(asset: String, overlap: CGFloat)] = [
+        ("FocusLedgeReady", 0.133),
+        ("FocusLedgeStopwatch", 0.093),
+        ("FocusLedgePhone", 0.092)
+    ]
 
     var body: some View {
-        ScrollView {
+        let pose = duckPoses[duckPose ?? 0]
+        GeometryReader { geometry in
+            let finish: (CGSize) -> Void = { movement in
+                dismissMotion.finish(movement, travel: geometry.size.height + 48,
+                                     reduceMotion: reduceMotion, close: closeCurrentCard)
+            }
+            ZStack(alignment: .bottom) {
+                Color.ink.opacity(0.32).ignoresSafeArea()
+                    .onTapGesture(perform: closeCurrentCard)
+                    .cardDismissDrag(track: trackDismissDrag, finish: finish)
+                    .accessibilityHidden(true)
+                ViewThatFits(in: .vertical) {
+                    panel(asset: pose.asset, overlap: pose.overlap, finishDrag: finish)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ScrollView { panel(asset: pose.asset, overlap: pose.overlap, finishDrag: finish) }
+                        .scrollBounceBehavior(.basedOnSize)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .offset(y: dismissMotion.offset)
+                .disabled(dismissMotion.isClosing)
+                .accessibilityAddTraits(.isModal)
+                .accessibilityAction(.escape, closeCurrentCard)
+            }
+        }
+        .onAppear {
+            guard duckPose == nil else { return }
+            let index = nextDuckPose % duckPoses.count
+            duckPose = index
+            nextDuckPose = (index + 1) % duckPoses.count
+        }
+        .blur(radius: editingDuration ? 5 : 0)
+        .accessibilityHidden(editingDuration)
+        .overlay {
             if editingDuration {
-                FocusDurationEditor(initialMinutes: minutes, cancel: { editingDuration = false }) {
+                NegotiationTimeView(title: model.voice("Custom", "自定义"),
+                                    initialMinutes: minutes, idPrefix: "focus.custom", cancel: closeCurrentCard) {
                     minutes = $0
                     editingDuration = false
                 }
-            } else {
-                setup
             }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .presentationDetents([.height(440), .large])
-        .presentationDragIndicator(.hidden)
-        .presentationBackground(Color.paper)
-        .interactiveDismissDisabled(model.changingFocus)
-        .background { Paper() }.foregroundStyle(Color.ink)
+        .foregroundStyle(Color.ink)
         .disabled(model.changingFocus)
     }
 
-    private var setup: some View {
+    private func closeCurrentCard() {
+        guard !model.changingFocus else { return }
+        if editingDuration { editingDuration = false }
+        else { dismiss() }
+    }
+
+    private func trackDismissDrag(_ movement: CGSize) {
+        dismissMotion.track(movement, reduceMotion: reduceMotion)
+    }
+
+    private func panel(asset: String, overlap: CGFloat, finishDrag: @escaping (CGSize) -> Void) -> some View {
+        VStack(spacing: 0) {
+            Image(asset)
+                .resizable().scaledToFit()
+                .frame(height: duckHeight)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, -duckHeight * overlap)
+                .zIndex(1)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            setup(finishDrag: finishDrag)
+            .background {
+                RoundedRectangle(cornerRadius: 10).fill(Color.paper)
+                    .onTapGesture {}
+                    .accessibilityHidden(true)
+            }
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.ink, lineWidth: 1.6)
+                .allowsHitTesting(false))
+            .background {
+                RoundedRectangle(cornerRadius: 10).fill(Color.ink).offset(y: 3)
+            }
+        }
+    }
+
+    private func setup(finishDrag: @escaping (CGSize) -> Void) -> some View {
         VStack(alignment: .leading, spacing: 23) {
             HStack(alignment: .top, spacing: 3) {
                 Text(model.voice("FOCUS TIME.", "专注时间。"))
@@ -38,8 +109,9 @@ struct FocusSetupView: View {
                     .minimumScaleFactor(0.5).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
-                FocusCloseButton { dismiss() }
+                FocusCloseButton(action: closeCurrentCard)
             }
+            .cardDismissDrag(track: trackDismissDrag, finish: finishDrag)
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
                     Text(model.voice("How long?", "专注多久？")).font(supportingFont)
@@ -100,7 +172,7 @@ struct FocusSetupView: View {
                     .font(TypeStyle.note())
             }
         }
-        .padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 18)
+        .padding(.horizontal, 20).padding(.top, 26).padding(.bottom, 18)
     }
 
     private var appsHeading: some View {
@@ -129,40 +201,6 @@ struct FocusSetupView: View {
         .accessibilityLabel(model.voice.duration(duration))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("focus.duration.\(duration)")
-    }
-}
-
-private struct FocusDurationEditor: View {
-    @EnvironmentObject private var model: AppModel
-    @State private var hours: Int
-    @State private var minutes: Int
-    let cancel: () -> Void
-    let apply: (Int) -> Void
-
-    init(initialMinutes: Int, cancel: @escaping () -> Void, apply: @escaping (Int) -> Void) {
-        _hours = State(initialValue: initialMinutes / 60)
-        _minutes = State(initialValue: initialMinutes % 60)
-        self.cancel = cancel
-        self.apply = apply
-    }
-
-    var body: some View {
-        let total = hours * 60 + minutes
-        VStack(spacing: 12) {
-            HStack(alignment: .top) {
-                Text(model.voice("Custom", "自定义"))
-                    .font(TypeStyle.headline(36))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityAddTraits(.isHeader)
-                FocusCloseButton(action: cancel)
-            }
-            PaperDurationWheels(hours: $hours, minutes: $minutes, idPrefix: "focus.custom")
-            InkButton(title: model.voice("Deal", "成交"), disabled: !FocusTimer.minuteRange.contains(total)) {
-                apply(total)
-            }
-            .accessibilityIdentifier("focus.custom.deal")
-        }
-        .padding(.horizontal, 28).padding(.vertical, 20)
     }
 }
 
@@ -318,7 +356,7 @@ private struct FocusExitView: View {
     }
 
     private var result: FocusExitRoll? {
-        guard let roll = model.focusExitRoll, roll.activityID == session.activityID else { return nil }
+        guard let roll = model.focusExitRoll, roll.applies(to: session.activityID, at: Date()) else { return nil }
         return roll
     }
 

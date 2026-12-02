@@ -7,8 +7,10 @@ struct SessionState: Codable, Equatable {
     var usedSeconds: TimeInterval = 0
     var confirmedSeconds: TimeInterval = 0
     var monitorBaselineSeconds: TimeInterval?
+    var usageAtBreakMinutes: Int?
     var cooldownUntil: Date?
     var activeMonitor: String?
+    var usageMonitorStartedAt: Date?
     var cooldownMonitor: String?
     var retiredUsageMonitor: String?
     var retiredRestMonitor: String?
@@ -24,6 +26,20 @@ struct SessionState: Codable, Equatable {
 
     static let resetGap: TimeInterval = 60
     func isResting(at now: Date) -> Bool { cooldownUntil.map { $0 > now } ?? false }
+    func countedUsageMinutes(at now: Date) -> Int {
+        guard let usageRun, let delivered = usageRun.lastDelivery, delivered <= now,
+              Calendar.current.isDate(delivered, inSameDayAs: now) else { return 0 }
+        return usageRun.minutes
+    }
+    // Time spent continuously inside Duck is observable. Time in other apps is not.
+    // A delayed usage delivery restarts our conservative estimate, just as it does in UsageRun.
+    func minutesToReset(observedSince: Date?, rest: Int, at now: Date) -> Int? {
+        guard let observedSince, countedUsageMinutes(at: now) > 0,
+              !isResting(at: now), let last = usageRun?.lastDelivery else { return nil }
+        let minutesAway = Int(now.timeIntervalSince(max(last, observedSince)) / 60)
+        guard minutesAway > 0, minutesAway < rest else { return nil }
+        return rest - minutesAway
+    }
     func remaining(limit: Int) -> TimeInterval {
         max(0, TimeInterval(limit * 60) - usedSeconds - confirmedSeconds)
     }
@@ -85,6 +101,7 @@ struct SessionState: Codable, Equatable {
     mutating func finishRest(at now: Date) {
         guard let end = cooldownUntil, now >= end else { return }
         cooldownUntil = nil
+        usageAtBreakMinutes = nil
         cooldownMonitor = nil
         usedSeconds = 0
         confirmedSeconds = 0
@@ -122,9 +139,11 @@ struct UsageRun: Codable, Equatable {
     var minutes = 0
     var lastDelivery: Date?
     var earliestUse: Date?
+    var estimatedGapAtResetMinutes: Int?
 
-    mutating func record(mark: Int, at now: Date, breakMinutes: Int) -> Bool {
-        if let lastDelivery, !Calendar.current.isDate(now, inSameDayAs: lastDelivery) || now < lastDelivery {
+    mutating func record(mark: Int, at now: Date, breakMinutes: Int, monitorStart: Date? = nil) -> Bool {
+        if let lastDelivery, now < lastDelivery { return false }
+        if let lastDelivery, !Calendar.current.isDate(now, inSameDayAs: lastDelivery) {
             self = UsageRun()
         }
         guard mark > lastMark else { return false }
@@ -132,6 +151,9 @@ struct UsageRun: Codable, Equatable {
         let elapsed = lastDelivery.map { now.timeIntervalSince($0) }
         let measured = Double(delta) * 60
         let quiet = elapsed.map { $0 - measured >= Double(breakMinutes) * 60 - 2 } ?? true
+        if quiet, let elapsed {
+            estimatedGapAtResetMinutes = max(0, Int((elapsed - measured + 2) / 60))
+        }
         if quiet || earliestUse == nil {
             // On return, credit at most the latest minute, even for a late batch.
             minutes = 1
@@ -139,6 +161,17 @@ struct UsageRun: Codable, Equatable {
         } else if let earliestUse {
             let plausible = Int((now.timeIntervalSince(earliestUse) + 2) / 60)
             minutes = min(minutes + delta, plausible)
+        }
+        // A delayed batch can still prove a run if the counter is fresh enough
+        // that its entire lifetime could not contain both the usage and a rest.
+        if let monitorStart {
+            let start = max(monitorStart, Calendar.current.startOfDay(for: now))
+            let span = now.timeIntervalSince(start)
+            let reportedSeconds = Double(mark) * 60
+            if span + 2 >= reportedSeconds && span - reportedSeconds < Double(breakMinutes) * 60 - 2 {
+                minutes = max(minutes, mark)
+                earliestUse = min(earliestUse ?? start, start)
+            }
         }
         lastMark = mark
         lastDelivery = now

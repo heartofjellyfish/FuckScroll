@@ -27,6 +27,40 @@ enum UsageProbe {
               let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
         try? data.write(to: documents.appendingPathComponent("usage-probe-export.json"), options: .atomic)
     }
+    static func exportCurrentTimers(authorized: Bool, status: Int) {
+        guard let snapshot = try? SharedStore.loadProtection(),
+              let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let center = DeviceActivityCenter()
+        let registrations = Set(center.activities.map(\.rawValue))
+        let now = Date()
+        let timers: [[String: Any]] = snapshot.rules.map { rule in
+            let state = snapshot.sessions.values[rule.id]
+            let active = state?.activeMonitor
+            let run = state?.usageRun
+            return [
+                "limit": rule.limit,
+                "breakMinutes": rule.restMinutes,
+                "savedMonitor": active != nil,
+                "registeredMonitor": active.map { registrations.contains($0) } ?? false,
+                "registeredMarks": active.map { center.events(for: .init($0)).count } ?? 0,
+                "resting": state?.isResting(at: now) ?? false,
+                "monitoringError": state?.monitoringError != nil,
+                "countedMinutes": state?.countedUsageMinutes(at: now) ?? 0,
+                "lastMark": run?.lastMark ?? 0,
+                "secondsSinceDelivery": run?.lastDelivery.map { Int(now.timeIntervalSince($0)) } ?? -1
+            ]
+        }
+        let summary: [String: Any] = [
+            "capturedAt": now.timeIntervalSince1970,
+            "authorizationStatus": status,
+            "authorized": authorized,
+            "enabled": snapshot.enabled,
+            "focusActive": snapshot.focus.map { $0.deadline > now } ?? false,
+            "timers": timers
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: summary, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: documents.appendingPathComponent("timer-diagnostics.json"), options: .atomic)
+    }
     static func record(_ kind: String, activity: String = "", seconds: Int? = nil) {
         SharedStore.locked {
             guard let url else { return }

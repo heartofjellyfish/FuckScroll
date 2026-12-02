@@ -122,7 +122,7 @@ struct SettingsView: View {
                             }
                         }
                         .task(id: editing) {
-                            let part = editing
+                            guard let part = editing else { return }
                             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
                             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                                 scroll.scrollTo("reminderCard", anchor: part == .message ? .top : .bottom)
@@ -173,7 +173,10 @@ struct SettingsView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardTop = nil }
             .presentationDetents([.large])
-            .sheet(isPresented: $trial) { ReminderTrialView() }
+            .accessibilityHidden(trial)
+            .overlay {
+                if trial { ReminderTrialView { trial = false } }
+            }
             .fullScreenCover(isPresented: $preview) { ReminderPreview(voice: model.voice) }
             .alert(model.voice("Couldn’t start.", "没启动成功。"), isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
                 Button("OK") { model.error = nil }

@@ -4,7 +4,7 @@ import ManagedSettings
 
 struct ReminderTrialView: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    let dismiss: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var selected: AppRule?
     @State private var starting = false
@@ -13,8 +13,46 @@ struct ReminderTrialView: View {
     @State private var issue: String?
 
     var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .bottom) {
+                Color.ink.opacity(0.32).ignoresSafeArea()
+                    .onTapGesture(perform: close)
+                    .accessibilityHidden(true)
+                card
+                    .frame(height: geometry.size.height * 0.58)
+                    .background {
+                        RoundedRectangle(cornerRadius: 10).fill(Color.paper)
+                            .onTapGesture {}
+                            .accessibilityHidden(true)
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.ink, lineWidth: 1.6)
+                        .allowsHitTesting(false))
+                    .padding(.horizontal, 16).padding(.bottom, 12)
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape, close)
+            }
+        }
+        .foregroundStyle(Color.ink)
+        .disabled(starting)
+        .onDisappear { startTask?.cancel(); ReminderTrial.cancel() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && selected != nil { dismiss() }
+        }
+        .task(id: end) {
+            guard let end else { return }
+            do { try await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow))) }
+            catch { return }
+            dismiss()
+        }
+    }
+
+    private func close() {
+        if !starting { dismiss() }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack { Spacer(); CloseButton { dismiss() } }
+            HStack { Spacer(); CloseButton(action: close) }
             Text(selected == nil ? model.voice("Try in an app", "在 App 里试试") : model.voice("Open this app now", "现在打开这个 App"))
                 .font(TypeStyle.headline(34))
             Text(model.voice("One-minute preview. Current breaks finish on time.", "试用一分钟。原有休息按时结束。"))
@@ -41,19 +79,6 @@ struct ReminderTrialView: View {
             if let issue { Text(issue).font(.callout) }
         }
         .padding(.horizontal, 24).padding(.vertical, 12)
-        .background { Paper() }.foregroundStyle(Color.ink)
-        .presentationDetents([.medium, .large]).disabled(starting)
-        .interactiveDismissDisabled(starting)
-        .onDisappear { startTask?.cancel(); ReminderTrial.cancel() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active && selected != nil { dismiss() }
-        }
-        .task(id: end) {
-            guard let end else { return }
-            do { try await Task.sleep(for: .seconds(max(0, end.timeIntervalSinceNow))) }
-            catch { return }
-            dismiss()
-        }
     }
 
     private func start(_ rule: AppRule) {

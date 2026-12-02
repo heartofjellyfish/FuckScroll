@@ -21,6 +21,10 @@ struct FocusExitRoll: Codable, Equatable {
     let face: Int
 
     var won: Bool { face == guess }
+
+    func applies(to sessionID: String, at now: Date) -> Bool {
+        activityID == sessionID && (won || Calendar.current.isDate(rolledAt, inSameDayAs: now))
+    }
 }
 
 enum FocusTimer {
@@ -93,7 +97,7 @@ enum FocusTimer {
             var value = try SharedStore.loadProtection()
             guard let active = value.focus, active.activityID == session.activityID,
                   active.deadline > now else { return }
-            if value.focusExitRoll?.activityID == active.activityID { return }
+            if value.focusExitRoll?.applies(to: active.activityID, at: now) == true { return }
             guard dailyChanceAvailable(lastUsed: value.focusExitRoll?.rolledAt, at: now) else {
                 throw Failure.earlyExitUsed
             }

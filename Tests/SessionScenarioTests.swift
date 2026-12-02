@@ -12,6 +12,29 @@ struct SessionScenarioTests {
         print("PASS: \(name) — \(detail)")
     }
     static func main() throws {
+        var measured = SessionState()
+        let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: start)!
+        check("First usage estimate", measured.countedUsageMinutes(at: start) == 0,
+              "no Screen Time milestone has been received")
+        var run = UsageRun()
+        _ = run.record(mark: 1, at: start, breakMinutes: 5)
+        let latest = start.addingTimeInterval(180)
+        _ = run.record(mark: 4, at: latest, breakMinutes: 5)
+        measured.usageRun = run
+        check("Counted usage display", measured.countedUsageMinutes(at: latest) == 4
+              && measured.countedUsageMinutes(at: nextDay) == 0,
+              "display the latest confirmed run and leave yesterday's minutes out")
+
+        let observedStart = latest.addingTimeInterval(120)
+        let eightMinutesLater = observedStart.addingTimeInterval(480)
+        check("Observed time toward reset", measured.minutesToReset(observedSince: observedStart, rest: 10, at: eightMinutesLater) == 2,
+              "eight minutes inside Duck count even when the usage callback predates entering by two minutes")
+        check("Background time is unknown", measured.minutesToReset(observedSince: nil, rest: 10, at: eightMinutesLater) == nil
+              && measured.minutesToReset(observedSince: eightMinutesLater, rest: 10, at: eightMinutesLater) == nil,
+              "returning from another app starts a new observation")
+        check("No speculative reset", measured.minutesToReset(observedSince: observedStart, rest: 10, at: observedStart.addingTimeInterval(600)) == nil
+              && measured.countedUsageMinutes(at: eightMinutesLater) == 4,
+              "a completed observation never writes a zero before the next system update")
         var state = SessionState()
         state.open(at: start)
         state.confirmUsage(19 * 60)

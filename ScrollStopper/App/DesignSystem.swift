@@ -104,12 +104,99 @@ struct CloseButton: View {
     }
 }
 
+// Each lift of the pen leaves a slightly different footprint, stable across timer updates.
+struct InkDash: Shape {
+    let index: Int
+    private static let strokes: [(rise: CGFloat, belly: CGFloat, inset: CGFloat)] = [
+        (0.33, 0.48, 0.01), (0.08, 0.58, 0.07), (0.39, 0.46, 0.03),
+        (0.18, 0.54, 0.00), (0.31, 0.49, 0.06)
+    ]
+
+    func path(in rect: CGRect) -> Path {
+        let stroke = Self.strokes[index % Self.strokes.count]
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+        }
+        let heel = point(stroke.inset, 0.70)
+        var ink = Path()
+        ink.move(to: heel)
+        ink.addQuadCurve(to: point(0.24, 0.64 - stroke.belly),
+                         control: point(stroke.inset, 0.37))
+        ink.addQuadCurve(to: point(1 - stroke.inset / 2, 0.57 - stroke.rise),
+                         control: point(0.62, 0.32 - stroke.rise))
+        ink.addQuadCurve(to: point(0.27, 0.81), control: point(0.79, 0.59))
+        ink.addQuadCurve(to: heel, control: point(0.02, 1.04))
+        ink.closeSubpath()
+        return ink
+    }
+}
+
 struct Underline: Shape {
+    var tapered = false
+
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        path.move(to: CGPoint(x: 0, y: rect.midY + 2))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.midY - 1), control: CGPoint(x: rect.midX * 0.8, y: -2))
+        let start = CGPoint(x: rect.minX, y: rect.midY + 2)
+        let end = CGPoint(x: rect.maxX + (tapered ? 0.65 : 0), y: rect.midY - 1)
+        let bend = CGPoint(x: rect.width * 0.4 + rect.minX, y: rect.minY - 2)
+        if tapered {
+            let startRadius = 1.0
+            let endRadius = 0.15
+            path.move(to: CGPoint(x: start.x, y: start.y - startRadius))
+            path.addQuadCurve(to: CGPoint(x: end.x, y: end.y - endRadius),
+                              control: CGPoint(x: bend.x, y: bend.y - startRadius))
+            path.addArc(center: end, radius: endRadius, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false)
+            path.addQuadCurve(to: CGPoint(x: start.x, y: start.y + startRadius),
+                              control: CGPoint(x: bend.x, y: bend.y + startRadius))
+            path.addArc(center: start, radius: startRadius, startAngle: .degrees(90), endAngle: .degrees(270), clockwise: false)
+            path.closeSubpath()
+        } else {
+            path.move(to: start)
+            path.addQuadCurve(to: end, control: bend)
+        }
         return path
+    }
+}
+
+@Observable
+final class CardDismissMotion {
+    private(set) var offset: CGFloat = 0
+    private(set) var isClosing = false
+
+    func track(_ movement: CGSize, reduceMotion: Bool) {
+        guard !isClosing, !reduceMotion else { return }
+        offset = movement.height > abs(movement.width) ? movement.height : 0
+    }
+
+    func finish(_ movement: CGSize, travel: CGFloat, reduceMotion: Bool, close: @escaping () -> Void) {
+        guard !isClosing else { return }
+        guard movement.height >= 60, movement.height > abs(movement.width) else {
+            reset(reduceMotion: reduceMotion)
+            return
+        }
+        isClosing = true
+        guard !reduceMotion else { close(); return }
+        withAnimation(.easeIn(duration: 0.22), completionCriteria: .logicallyComplete) {
+            offset = travel
+        } completion: {
+            close()
+        }
+    }
+
+    func reset(reduceMotion: Bool) {
+        guard !isClosing, offset != 0 else { return }
+        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85)) {
+            offset = 0
+        }
+    }
+}
+
+extension View {
+    func cardDismissDrag(track: @escaping (CGSize) -> Void, finish: @escaping (CGSize) -> Void) -> some View {
+        contentShape(Rectangle())
+            .simultaneousGesture(DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                .onChanged { track($0.translation) }
+                .onEnded { finish($0.translation) })
     }
 }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import FamilyControls
 
 @main
 struct ScrollStopperApp: App {
@@ -37,10 +38,32 @@ struct RootView: View {
         .sheet(isPresented: $model.showSetup) { SetupView() }
         .sheet(isPresented: $model.showSettings) { SettingsView() }
         .fullScreenCover(item: $model.interruption) { mode in InterruptionView(preview: mode.preview, initialMood: mode.mood) }
-        .onAppear { ReminderTrial.cancel(); receiveReveal() }
-        .onChange(of: scenePhase) { _, phase in
+        .onAppear {
+            ReminderTrial.cancel()
+            receiveReveal()
+        }
+        .onReceive(AuthorizationCenter.shared.$authorizationStatus.removeDuplicates().receive(on: DispatchQueue.main)) { _ in
+            model.refresh()
+            if scenePhase == .active && model.authorized { Task { await model.restoreUsageMonitoring() } }
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            model.recordForeground(phase == .active)
             if phase == .active { ReminderTrial.cancel(); receiveReveal(); model.refresh() }
             if phase == .background { model.firstDutyThisVisit = false }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            await model.restoreUsageMonitoring()
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--diagnose-usage") {
+                while !Task.isCancelled {
+                    let status = AuthorizationCenter.shared.authorizationStatus
+                    let authorized = model.authorized
+                    await Task.detached { UsageProbe.exportCurrentTimers(authorized: authorized, status: status.rawValue) }.value
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                }
+            }
+            #endif
         }
         .onOpenURL { url in
             #if DEBUG

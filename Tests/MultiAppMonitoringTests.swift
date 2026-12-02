@@ -30,6 +30,12 @@ import DeviceActivity
         DeviceActivityCenter.delivering = nil
     }
     static func main() throws {
+        // The delivery fixtures count backwards from now. Keep those samples on
+        // one local day; midnight rollover is exercised separately below.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let hourUTC = utc.component(.hour, from: Date())
+        NSTimeZone.default = TimeZone(secondsFromGMT: (12 - hourUTC) * 3600)!
         let lateStart = Date(timeIntervalSince1970: 1794614340)
         let fullDay = Monitoring.window(start: lateStart, minutes: 1440)
         expect(Calendar.current.date(from: fullDay.start) == lateStart, "release schedule retains absolute start date")
@@ -207,6 +213,7 @@ import DeviceActivity
         let other = current("A").activeMonitor
         report(five, 5, 4 * 60 + 6 * 3600 + 60)
         expect(current("B").cooldownUntil == nil && current("B").usageRun?.minutes == 1, "four minutes then six hours away then one minute: one fresh minute, no break")
+        expect((current("B").usageRun?.estimatedGapAtResetMinutes ?? 0) >= 350, "a long observed gap is available as a retrospective reset estimate")
         expect(current("A").activeMonitor == other && current("A").usageRun == nil, "a voluntary break only resets its own app")
         let renewed = current("B").activeMonitor!
         expect(renewed != five, "an exhausted system counter rolls to a fresh generation")
@@ -214,6 +221,7 @@ import DeviceActivity
         expect(current("B").usageRun?.minutes == 1, "late old-generation callbacks ignored")
         for m in 1...4 { report(renewed, m, 4 * 60 + 6 * 3600 + 60 + Double(m * 60)) }
         expect(current("B").cooldownUntil != nil, "four more minutes after returning complete a fresh five")
+        expect(current("B").usageAtBreakMinutes == 5, "rest keeps the triggering count after the usage run is cleared")
         expect(!DeviceActivityCenter.cancelledOwnCallback, "rollover never cancels its own callback")
         var run = UsageRun()
         for m in 1...4 { _ = run.record(mark: m, at: start.addingTimeInterval(Double(m * 60)), breakMinutes: 15) }
@@ -229,6 +237,7 @@ import DeviceActivity
         expect(edge.lastMark == 5, "out-of-order markers cannot rewind evidence")
         _ = edge.record(mark: 1, at: start.addingTimeInterval(86400), breakMinutes: 15)
         expect(edge.lastMark == 1 && edge.minutes == 1, "new daily interval resets the local counter")
+        expect(edge.estimatedGapAtResetMinutes == nil, "an estimate from yesterday is cleared in the next day’s run")
         var old = SharedStore.protection
         old.sessions.values["A"]?.activeMonitor = "usage.legacy"
         SharedStore.persist(old)
@@ -236,6 +245,15 @@ import DeviceActivity
         Monitoring.migrateIfNeeded()
         expect(current("A").activeMonitor != "usage.legacy" && current("B").cooldownUntil == existingEnd,
                "upgrade starts fresh for legacy use while preserving an enforced break")
+        let vanishedMonitor = current("A").activeMonitor!
+        DeviceActivityCenter.registrations.removeValue(forKey: .init(vanishedMonitor))
+        Monitoring.restoreMissingUsageMonitors()
+        let restoredMonitor = current("A").activeMonitor!
+        expect(restoredMonitor != vanishedMonitor && DeviceActivityCenter.registrations[.init(restoredMonitor)] != nil,
+               "foreground recovery replaces a saved timer that the system lost")
+        Monitoring.restoreMissingUsageMonitors()
+        expect(current("A").activeMonitor == restoredMonitor && current("B").cooldownUntil == existingEnd,
+               "repeated recovery preserves valid timers and active breaks")
         fire("A")
         let enforcedEnd = current("A").cooldownUntil
         let beforeClear = SharedStore.protection
@@ -269,7 +287,68 @@ import DeviceActivity
                "apps can be selected and monitored again after clearing everything")
         Monitoring.disable()
         try checkFocus(a: a, b: b)
+        try checkUsageAndEarlyExit()
         print("PASS: \(checks) multi-app checks against production Monitoring with fake system delivery")
+    }
+
+    static func checkUsageAndEarlyExit() throws {
+        let app = AppRule(id: "rednote-audit", token: ApplicationToken("rednote"), limit: 15, restMinutes: 10)
+        try Monitoring.configure(app)
+        let monitor = DeviceActivityName(current(app.id).activeMonitor!)
+        let marks = DeviceActivityCenter.registrations[monitor]!.events
+        expect(Set(marks.values.compactMap { $0.threshold.minute }) == Set(1...15),
+               "a 15-minute limit requests a callback at each minute, including minute three")
+        expect(Monitoring.marks(for: 1440).contains(3) && Monitoring.marks(for: 1440).count < 30,
+               "long limits include minute three without thousands of callbacks")
+        expect(current(app.id).usageMonitorStartedAt != nil, "a new registration stores its observation start")
+        // Keep the clock off the midnight boundary regardless of when this test runs.
+        let calendar = Calendar.current
+        let day = calendar.date(byAdding: .day, value: 3, to: calendar.startOfDay(for: Date()))!
+        let start = day.addingTimeInterval(12 * 3600)
+        var initial = SharedStore.protection
+        initial.sessions.values[app.id]?.usageMonitorStartedAt = start
+        SharedStore.persist(initial)
+        let three = start.addingTimeInterval(180)
+        Monitoring.reachedThreshold(event: .init("minute.3"), activity: monitor, at: three)
+        expect(current(app.id).countedUsageMinutes(at: three) == 3,
+               "a recent monitor receiving minute three first reports three used, twelve left")
+        Monitoring.reachedThreshold(event: .init("minute.1"), activity: monitor, at: three.addingTimeInterval(-1))
+        expect(current(app.id).countedUsageMinutes(at: three) == 3, "a late lower mark cannot rewind the count")
+        try FocusTimer.start(minutes: 25, apps: [app.token], now: three)
+        let session = SharedStore.protection.focus!
+        let exit = three.addingTimeInterval(120)
+        try FocusTimer.rollToExit(session, guess: 3, at: exit, roll: { 3 })
+        expect(SharedStore.protection.focus == session, "winning the roll alone does not end focus")
+        try FocusTimer.endEarly(session, at: exit)
+        expect(SharedStore.protection.focus == nil && current(app.id).activeMonitor == monitor.rawValue
+               && current(app.id).countedUsageMinutes(at: exit) == 3,
+               "two minutes of focus and a winning exit preserve three used and twelve left")
+        for mark in 4...15 {
+            Monitoring.reachedThreshold(event: Monitoring.eventName(minute: mark, limit: 15), activity: monitor,
+                                        at: exit.addingTimeInterval(Double(mark - 3) * 60))
+            expect((current(app.id).cooldownUntil != nil) == (mark == 15), "block at fifteen, never early")
+        }
+        expire(app.id)
+        let midnight = calendar.dateInterval(of: .day, for: start)!.end
+        try FocusTimer.start(minutes: 15, apps: [app.token], now: midnight.addingTimeInterval(-120))
+        let overnight = SharedStore.protection.focus!
+        // Seed yesterday's loss to exercise the very same session after midnight.
+        var value = SharedStore.protection
+        value.focusExitRoll = FocusExitRoll(activityID: overnight.activityID, rolledAt: midnight.addingTimeInterval(-60), guess: 1, face: 2)
+        SharedStore.persist(value)
+        try FocusTimer.rollToExit(overnight, guess: 4, at: midnight, roll: { 4 })
+        try FocusTimer.endEarly(overnight, at: midnight)
+        expect(SharedStore.protection.focus == nil && SharedStore.protection.focusExitRoll?.rolledAt == midnight,
+               "a loss before midnight permits a new roll in the same session on the next local day")
+        expect(current(app.id).countedUsageMinutes(at: midnight) == 0,
+               "focus with no prior app use leaves the full app allowance")
+        var batch = UsageRun()
+        for mark in 1...3 { _ = batch.record(mark: mark, at: three, breakMinutes: 10, monitorStart: start) }
+        expect(batch.minutes == 3, "a three-minute batch in a known three-minute window counts all three")
+        var unbounded = UsageRun()
+        _ = unbounded.record(mark: 3, at: three, breakMinutes: 10, monitorStart: start.addingTimeInterval(-3600))
+        expect(unbounded.minutes == 1, "a first batch across an hour cannot prove three uninterrupted minutes")
+        Monitoring.disable()
     }
 
     static func checkFocus(a: AppRule, b: AppRule) throws {

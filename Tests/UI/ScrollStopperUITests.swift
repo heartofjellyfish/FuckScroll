@@ -276,6 +276,71 @@ final class ScrollStopperUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Choose exactly one app, no categories or websites."].waitForExistence(timeout: 3))
         XCTAssertTrue(app.staticTexts["Selected: 0 app(s)"].exists)
     }
+    func testSwitchingUsageKeepsTappedAppInPlace() {
+        launch("--qa-limits", "--qa-instagram-first", "--qa-usage-progress")
+        let instagram = app.buttons["setup.timerDetails.0"]
+        let rednote = app.buttons["setup.timerDetails.1"]
+        XCTAssertTrue(instagram.waitForExistence(timeout: 5))
+        instagram.tap()
+        app.buttons["timer.ruler.0"].tap()
+        let y = rednote.frame.midY
+        rednote.tap()
+        XCTAssertEqual(rednote.frame.midY, y, accuracy: 1)
+        XCTAssertEqual(app.buttons["timer.ruler.0"].label, "4 min used")
+        XCTAssertEqual(app.buttons["timer.ruler.1"].label, "2 min used")
+        rednote.tap()
+        XCTAssertTrue(app.buttons["timer.ruler.0"].exists)
+        XCTAssertFalse(app.buttons["timer.ruler.1"].exists)
+    }
+    func testResetEstimateWithAnOlderUsageDelivery() {
+        launch("--qa-limits", "--qa-reset-three", "--qa-usage-progress")
+        tap("setup.timerDetails.0")
+        let estimate = app.staticTexts["timer.resetEstimate"]
+        XCTAssertFalse(estimate.exists)
+        XCTAssertTrue(estimate.waitForExistence(timeout: 68))
+        XCTAssertEqual(estimate.label, "~2 min to reset")
+        record("observed-reset")
+    }
+    func testLimitsShowPerAppUsageAndKeepTheBreakLabel() throws {
+        launch("--qa-limits", "--qa-three", "--qa-ruler-55")
+        var ruler = app.buttons["timer.ruler.0"]
+        XCTAssertFalse(ruler.exists)
+        tap("setup.timerDetails.0")
+        XCTAssertEqual(ruler.label, "27 min used")
+        XCTAssertEqual(ruler.value as? String, "~28 min left")
+        record("ruler-55-mid")
+        ruler.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["timer.Since last update"].exists)
+        tap("setup.timerDetails.1")
+        ruler = app.buttons["timer.ruler.1"]
+        XCTAssertEqual(ruler.label, "54 min used")
+        XCTAssertEqual(ruler.value as? String, "~1 min left")
+        record("ruler-55-end")
+        tap("setup.timerDetails.2")
+        ruler = app.buttons["timer.ruler.2"]
+        XCTAssertEqual(ruler.label, "2 min used")
+        XCTAssertEqual(ruler.value as? String, "~2 min left")
+        record("ruler-four")
+        tap("setup.timerDetails.2")
+        XCTAssertFalse(ruler.exists)
+
+        launch("--qa-limits", "--qa-locked")
+        tap("setup.timerDetails.1")
+        ruler = app.buttons["timer.ruler.1"]
+        XCTAssertEqual(ruler.value as? String, "10 min left")
+        XCTAssertEqual(ruler.label, "<1 min logged")
+        tap("setup.timerDetails.0")
+        let countdown = app.staticTexts["timer.unlocksIn"]
+        let original = countdown.label
+        XCTAssertTrue(original.hasPrefix("Unlocks in "))
+        let changed = NSPredicate { _, _ in
+            countdown.label.hasPrefix("Unlocks in ") && countdown.label < original
+        }
+        expectation(for: changed, evaluatedWith: countdown)
+        waitForExpectations(timeout: 5)
+        record("ruler-locked")
+    }
+
     func testFirstRunDoesNotPretendToHavePermission() {
         launch("--welcome")
         XCTAssertTrue(app.buttons["welcome.setup"].waitForExistence(timeout: 5))
@@ -285,6 +350,7 @@ final class ScrollStopperUITests: XCTestCase {
         XCTAssertFalse(app.buttons["setup.save"].exists)
         XCTAssertEqual(app.buttons["setup.selectApp"].label, "Select apps")
         XCTAssertFalse(app.buttons["Change apps"].exists)
+        XCTAssertFalse(app.staticTexts["Tap for usage"].exists)
         record("first-permission")
         tap("setup.selectApp")
         XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
@@ -292,6 +358,43 @@ final class ScrollStopperUITests: XCTestCase {
         app.alerts.buttons["Got it"].tap()
         XCTAssertEqual(app.buttons["setup.selectApp"].label, "Select apps")
         record("01-permission-is-honest")
+    }
+    func testUsageHintAppearsOnlyWhenThereIsUsageOrACountdown() {
+        let hint = app.staticTexts["setup.usageHint"]
+        launch("--qa-limits", "--qa-first-selection")
+        XCTAssertTrue(app.buttons["setup.timerDetails.0"].waitForExistence(timeout: 5))
+        XCTAssertFalse(hint.exists)
+
+        launch("--qa-limits", "--qa-nine", "--qa-usage-last")
+        app.scrollViews.firstMatch.swipeUp()
+        XCTAssertTrue(hint.waitForExistence(timeout: 5))
+        let appsHeading = app.staticTexts["Apps"]
+        XCTAssertGreaterThan(hint.frame.minX, appsHeading.frame.maxX)
+        XCTAssertEqual(hint.frame.midY, appsHeading.frame.midY, accuracy: 3)
+        record("usage-header-last")
+        tap("setup.timerDetails.8")
+        XCTAssertEqual(app.buttons["timer.ruler.8"].label, "3 min used")
+        XCTAssertFalse(hint.exists)
+
+        launch("--qa-limits", "--qa-multi-lock", "--qa-usage-progress")
+        XCTAssertTrue(app.buttons["setup.timerDetails.0"].waitForExistence(timeout: 5))
+        XCTAssertTrue(hint.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "setup.usageHint").count, 1)
+        for i in 0..<4 {
+            let row = app.buttons["setup.timerDetails.\(i)"]
+            XCTAssertEqual(row.value as? String == "Locked", i != 1)
+        }
+        XCTAssertEqual(hint.frame.midY, appsHeading.frame.midY, accuracy: 3)
+        XCTAssertEqual(app.buttons["setup.timerDetails.1"].value as? String, "2 min used")
+        record("lock-overview")
+        let chip = app.buttons["setup.rest.0"]
+        let before = chip.frame
+        tap("setup.timerDetails.0")
+        XCTAssertFalse(hint.exists)
+        XCTAssertTrue(app.staticTexts["timer.unlocksIn"].label.hasPrefix("Unlocks in 3:"))
+        XCTAssertEqual(chip.frame.midX, before.midX, accuracy: 1)
+        XCTAssertEqual(chip.frame.midY, before.midY, accuracy: 1)
+        record("lock-expanded")
     }
     func testFirstSelectionAndDutyConfirmationScreens() {
         launch("--qa-limits", "--qa-first-selection")
@@ -439,8 +542,46 @@ final class ScrollStopperUITests: XCTestCase {
         record("custom-alternate-pose")
         XCTAssertEqual(app.buttons["customTime.deal"].label, "Deal")
         minutes.swipeDown(velocity: .slow)
-        app.buttons["customTime.cancel"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.2)).tap()
+        XCTAssertFalse(app.buttons["customTime.deal"].exists)
         XCTAssertEqual(use.value as? String, duration)
+
+        use.tap(); app.buttons["Custom"].tap()
+        let customHeader = app.staticTexts.matching(identifier: "Use for").allElementsBoundByIndex.last!
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        customHeader.press(forDuration: 0.05, thenDragTo: customHeader.withOffset(CGVector(dx: 0, dy: 100)))
+        XCTAssertFalse(app.buttons["customTime.deal"].exists)
+        XCTAssertEqual(use.value as? String, duration)
+    }
+
+    func testTappingOutsideFocusCardsClosesOneLevel() {
+        launch("--qa-focus")
+        tap("home.focus")
+        tap("focus.duration.custom")
+        let backdrop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.16))
+        XCTAssertTrue(app.buttons["focus.custom.deal"].exists)
+        backdrop.tap()
+        XCTAssertFalse(app.buttons["focus.custom.deal"].exists)
+        XCTAssertTrue(app.buttons["focus.start"].exists)
+        backdrop.tap()
+        XCTAssertFalse(app.buttons["focus.start"].exists)
+        XCTAssertTrue(app.buttons["home.focus"].isHittable)
+
+        tap("home.focus")
+        tap("focus.duration.custom")
+        let customHeader = app.buttons["focus.custom.cancel"]
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: -120, dy: 0))
+        let deal = app.buttons["focus.custom.deal"]
+        let restingY = deal.frame.minY
+        customHeader.press(forDuration: 0.05, thenDragTo: customHeader.withOffset(CGVector(dx: 0, dy: 35)))
+        XCTAssertTrue(deal.exists)
+        XCTAssertEqual(deal.frame.minY, restingY, accuracy: 1)
+        customHeader.press(forDuration: 0.05, thenDragTo: customHeader.withOffset(CGVector(dx: 0, dy: 100)))
+        XCTAssertTrue(deal.waitForNonExistence(timeout: 3))
+        let focusHeader = app.staticTexts["FOCUS TIME."].coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5))
+        focusHeader.press(forDuration: 0.05, thenDragTo: focusHeader.withOffset(CGVector(dx: 0, dy: 100)))
+        XCTAssertTrue(app.buttons["focus.start"].waitForNonExistence(timeout: 3))
     }
     func testLocalizedCustomActionsFitAndSave() {
         let variants = [("fr", "Sur mesure", "D’accord"), ("de", "Eigener Wert", "Abgemacht"),
@@ -570,7 +711,7 @@ final class ScrollStopperUITests: XCTestCase {
         XCTAssertEqual(after, duck.screenshot().pngRepresentation)
     }
     func testNineAppsKeepFooterWhileScrolling() {
-        launch("--qa-limits", "--qa-nine")
+        launch("--qa-limits", "--qa-nine", "--qa-usage-progress")
         let save = app.buttons["setup.save"]
         let change = app.buttons["setup.selectApp"]
         XCTAssertTrue(change.waitForExistence(timeout: 5))
@@ -589,13 +730,13 @@ final class ScrollStopperUITests: XCTestCase {
         XCTAssertEqual(last.value as? String, "1 hour")
         XCTAssertEqual(app.buttons["setup.rest.8"].value as? String, "5 min")
         record("nine-bottom")
-        save.tap()
-        // With sample identities, the normal save path must report missing device authorization.
-        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 4))
+        // Sample rows have no Screen Time tokens. Verify the footer after editing and scrolling.
+        XCTAssertTrue(save.isEnabled && save.isHittable)
+        XCTAssertEqual(change.frame.midY, footerY, accuracy: 1)
     }
     func testUsageLimitIsEditableDuringBreak() {
         launch("--qa-limits", "--qa-locked")
-        XCTAssertTrue(app.staticTexts["Next round"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["setup.timerDetails.0"].waitForExistence(timeout: 5))
         let use = app.buttons["setup.usage.0"]
         use.tap()
         app.buttons["30 min"].tap()

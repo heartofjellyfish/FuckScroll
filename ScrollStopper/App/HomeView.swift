@@ -46,7 +46,13 @@ struct HomeView: View {
                 regularHome
             }
         }
-        .sheet(isPresented: $showFocus) { FocusSetupView() }
+        .blur(radius: showFocus ? 5 : 0)
+        .accessibilityHidden(showFocus)
+        .overlay {
+            if showFocus {
+                FocusSetupView { showFocus = false }
+            }
+        }
     }
 
     private var regularHome: some View {

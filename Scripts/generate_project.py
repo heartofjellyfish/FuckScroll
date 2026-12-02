@@ -40,20 +40,23 @@ files = {}
 for _,_,sources,_,_ in target_specs:
     for source in sources: files[source] = ref(source,'sourcecode.swift')
 assetref = ref('ScrollStopper/Resources/Assets.xcassets','folder.assetcatalog')
+break_art = ref('ScrollStopper/Resources/BreakArt.xcassets','folder.assetcatalog')
 catalog = ref('ScrollStopper/Resources/Duck.xcstrings','text.json.xcstrings')
 privacyref = ref('ScrollStopper/Resources/PrivacyInfo.xcprivacy','text.xml')
 products = []
 target_ids = []
 extension_ids = []
-common = {'DEVELOPMENT_TEAM':'47C4WT5UPR','SDKROOT':'iphoneos','IPHONEOS_DEPLOYMENT_TARGET':'17.4','SWIFT_VERSION':'5.0','TARGETED_DEVICE_FAMILY':'1','CODE_SIGN_STYLE':'Automatic','CURRENT_PROJECT_VERSION':'101','MARKETING_VERSION':'1.2','CLANG_ENABLE_MODULES':'YES','SWIFT_EMIT_LOC_STRINGS':'YES','ENABLE_USER_SCRIPT_SANDBOXING':'YES','SUPPORTED_PLATFORMS':'iphoneos iphonesimulator','SUPPORTS_MACCATALYST':'NO','SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD':'NO'}
+common = {'DEVELOPMENT_TEAM':'47C4WT5UPR','SDKROOT':'iphoneos','IPHONEOS_DEPLOYMENT_TARGET':'17.4','SWIFT_VERSION':'5.0','TARGETED_DEVICE_FAMILY':'1','CODE_SIGN_STYLE':'Automatic','CURRENT_PROJECT_VERSION':'152','MARKETING_VERSION':'1.2.1','CLANG_ENABLE_MODULES':'YES','SWIFT_EMIT_LOC_STRINGS':'YES','ENABLE_USER_SCRIPT_SANDBOXING':'YES','SUPPORTED_PLATFORMS':'iphoneos iphonesimulator','SUPPORTS_MACCATALYST':'NO','SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD':'NO'}
 for name,bundle,sources,ext,principal in target_specs:
     product = add(name+'product','PBXFileReference',explicitFileType='wrapper.app-extension' if ext else 'wrapper.application',includeInIndex=0,path=name+('.appex' if ext else '.app'),sourceTree='BUILT_PRODUCTS_DIR')
     products.append(product)
     builds=[add(name+source,'PBXBuildFile',fileRef=files[source]) for source in sources]
     source_phase=add(name+'sources','PBXSourcesBuildPhase',buildActionMask=2147483647,files=builds,runOnlyForDeploymentPostprocessing=0)
     resources=[]
-    if name in ['ScrollStopper','ShieldConfiguration']:
+    if name == 'ScrollStopper':
         resources.append(add(name+'asset','PBXBuildFile',fileRef=assetref))
+    if name in ['ScrollStopper','ShieldConfiguration']:
+        resources.append(add(name+'break-art','PBXBuildFile',fileRef=break_art))
     resources.append(add(name+'strings','PBXBuildFile',fileRef=catalog))
     resources.append(add(name+'privacy','PBXBuildFile',fileRef=privacyref))
     resource_phase=add(name+'resources','PBXResourcesBuildPhase',buildActionMask=2147483647,files=resources,runOnlyForDeploymentPostprocessing=0)
@@ -91,7 +94,7 @@ test_settings=common|{'PRODUCT_BUNDLE_IDENTIFIER':'com.heartofjellyfish.scrollst
 test_target=add('uitests.target','PBXNativeTarget',buildConfigurationList=config_list('uitests',test_settings),buildPhases=[test_phase],buildRules=[],dependencies=[test_dep],name='ScrollStopperUITests',productName='ScrollStopperUITests',productReference=test_product,productType='com.apple.product-type.bundle.ui-testing')
 target_ids.append(test_target)
 product_group=add('products','PBXGroup',children=products,name='Products',sourceTree='<group>')
-main_group=add('main','PBXGroup',children=list(files.values())+[assetref,catalog,privacyref,product_group],sourceTree='<group>')
+main_group=add('main','PBXGroup',children=list(files.values())+[assetref,break_art,catalog,privacyref,product_group],sourceTree='<group>')
 add('project','PBXProject',attributes={'LastSwiftUpdateCheck':'2660','LastUpgradeCheck':'2660','BuildIndependentTargetsInParallel':'YES'},buildConfigurationList=config_list('project',{'CLANG_ENABLE_MODULES':'YES','DEBUG_INFORMATION_FORMAT':'dwarf-with-dsym'}),compatibilityVersion='Xcode 14.0',developmentRegion='en',hasScannedForEncodings=0,knownRegions=['en','zh-Hans','zh-Hant','es','fr','de','it','ja','ko','pt-BR','Base'],mainGroup=main_group,productRefGroup=product_group,projectDirPath='',projectRoot='',targets=target_ids)
 def serialize(value, indent=0):
     if isinstance(value, dict): return '{\n'+''.join('\t'*(indent+1)+json.dumps(str(k))+' = '+serialize(v,indent+1)+';\n' for k,v in value.items())+'\t'*indent+'}'

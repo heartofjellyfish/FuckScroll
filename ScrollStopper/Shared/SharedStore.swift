@@ -140,9 +140,10 @@ enum Monitoring {
     static let prefix = "usage."
     private static let freshPrefix = "usage.run."
     static func marks(for limit: Int) -> [Int] {
-        // Minute precision for short limits. Bound the number of events on longer rules.
+        // Keep the opening minutes visible for every limit. Retain the older
+        // sparse marks so monitors installed by a previous build still deliver.
         let step = max(1, (limit + 11) / 12)
-        return Array(Set([1, limit] + Array(stride(from: step, through: limit, by: step)))).sorted()
+        return Set(1...min(limit, 15)).union(stride(from: step, through: limit, by: step)).union([limit]).sorted()
     }
     static func eventName(minute: Int, limit: Int) -> DeviceActivityEvent.Name {
         minute == limit ? threshold : .init("minute." + String(minute))
@@ -170,6 +171,7 @@ enum Monitoring {
         var state = value.sessions.values[rule.id] ?? SessionState()
         state.usageRun?.lastMark = 0
         state.activeMonitor = name
+        state.usageMonitorStartedAt = Date()
         state.monitoringError = nil
         value.sessions.values[rule.id] = state
         try save(value)
@@ -210,7 +212,8 @@ enum Monitoring {
                     return
                 }
                 var run = state.usageRun ?? UsageRun()
-                guard run.record(mark: minute, at: began, breakMinutes: rule.restMinutes) else { return }
+                guard run.record(mark: minute, at: began, breakMinutes: rule.restMinutes,
+                                 monitorStart: state.usageMonitorStartedAt) else { return }
                 state.usageRun = run
                 if let old = state.retiredUsageMonitor {
                     DeviceActivityCenter().stopMonitoring([.init(old)])
@@ -233,6 +236,7 @@ enum Monitoring {
                     }
                     return
                 }
+                state.usageAtBreakMinutes = run.minutes
                 state.usageRun = nil
                 let start = Date(timeIntervalSince1970: ceil(began.timeIntervalSince1970))
                 let deadline = start.addingTimeInterval(TimeInterval(rule.restMinutes * 60))
@@ -338,15 +342,17 @@ enum Monitoring {
             // Ownership was removed before cancellation, so stale callbacks return without locking.
             if !stopped.isEmpty { DeviceActivityCenter().stopMonitoring(stopped) }
             SharedStore.updateShield(value)
+            let registered = Set(DeviceActivityCenter().activities.map(\.rawValue))
             var firstError: Error?
             for rule in rules {
                 let state = value.sessions.values[rule.id] ?? SessionState()
                 guard !restingIDs.contains(rule.id) else { continue }
-                if wasEnabled && state.activeMonitor?.hasPrefix(freshPrefix) == true && state.monitoringError == nil { continue }
+                if wasEnabled, let active = state.activeMonitor, active.hasPrefix(freshPrefix),
+                   registered.contains(active), state.monitoringError == nil { continue }
                 if let stale = state.activeMonitor {
                     value.sessions.values[rule.id]?.activeMonitor = nil
                     try save(value)
-                    DeviceActivityCenter().stopMonitoring([.init(stale)])
+                    if registered.contains(stale) { DeviceActivityCenter().stopMonitoring([.init(stale)]) }
                 }
                 do { try arm(rule, value: &value) }
                 catch { if firstError == nil { firstError = error } }
@@ -367,6 +373,20 @@ enum Monitoring {
                 value.sessions.values[rule.id] = state
                 do { try arm(rule, value: &value) }
                 catch { log.error("usage migration failed: \(error.localizedDescription, privacy: .public)") }
+            }
+        }
+    }
+    static func restoreMissingUsageMonitors() {
+        SharedStore.locked {
+            guard var value = try? SharedStore.loadProtection(), value.enabled, !value.rules.isEmpty else { return }
+            let registered = Set(DeviceActivityCenter().activities.map(\.rawValue))
+            for rule in value.rules {
+                let state = value.sessions.values[rule.id]
+                // The release monitor still owns an existing break.
+                guard state?.cooldownUntil == nil else { continue }
+                if let active = state?.activeMonitor, registered.contains(active) { continue }
+                do { try arm(rule, value: &value) }
+                catch { log.error("usage registration recovery failed: \(error.localizedDescription, privacy: .public)") }
             }
         }
     }
