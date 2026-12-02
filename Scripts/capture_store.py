@@ -26,7 +26,7 @@ try:
   namefile.write_text(json.dumps(examples['names']+default_names[count:],ensure_ascii=False))
   for index,key in enumerate(examples['apps']):
    shutil.copyfile(root/'AppStore/ExampleApps/icons'/(key+'.png'),folder/f'qa-icon-{index}.png')
-  scenes=[('01-break',['--rehearsal-rest','-rehearsalCount',str(count)]),('02-limits',['--rehearsal-rest','--qa-limits','--qa-usage-progress','--qa-locked']),('03-walk',['--qa-edition-2']),('04-rules',['--rehearsal-paused','--settings'])]
+  scenes=[('01-break',['--rehearsal-rest','--qa-focus','-rehearsalCount',str(count)]),('02-limits',['--rehearsal-rest','--qa-limits','--qa-usage-progress','--qa-locked']),('03-walk',['--qa-edition-2']),('04-rules',['--rehearsal-paused','--settings'])]
   if lang=='en':scenes += [('review-eyebrow',['--qa-edition-1']),('review-intermission',['--qa-edition-0']),('review-nine',['--rehearsal-rest','-rehearsalCount','9'])]
   for name,args in scenes:
    if sys.argv[3:] and name not in sys.argv[3:]:continue
