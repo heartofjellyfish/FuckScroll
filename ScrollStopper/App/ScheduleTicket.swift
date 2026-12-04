@@ -28,12 +28,13 @@ struct ScheduleTicketShape: Shape {
 struct ScheduleTicket<Content: View, Stub: View>: View {
     var stubColor: Color = .duckYellow
     var stubWidth: CGFloat = 67
+    var height: CGFloat? = nil
     @ViewBuilder var content: () -> Content
     @ViewBuilder var stub: () -> Stub
 
     var body: some View {
         HStack(spacing: 0) {
-            content().frame(maxWidth: .infinity, alignment: .leading)
+            content().frame(maxWidth: .infinity, maxHeight: height == nil ? nil : .infinity, alignment: .topLeading)
             stub().frame(width: stubWidth).frame(maxHeight: .infinity)
                 .background(stubColor)
                 .overlay(alignment: .leading) {
@@ -46,6 +47,7 @@ struct ScheduleTicket<Content: View, Stub: View>: View {
                     }.frame(width: 1).allowsHitTesting(false).accessibilityHidden(true)
                 }
         }
+        .frame(height: height)
         .background(Color.paper)
         .clipShape(ScheduleTicketShape())
         .overlay { ScheduleTicketShape().stroke(Color.ink, lineWidth: 1.4).allowsHitTesting(false) }
@@ -78,7 +80,7 @@ struct ScheduleSwipeRow<Ticket: View, Actions: View>: View {
     let revealed: Bool
     let actionCount: Int
     let setRevealed: (Bool) -> Void
-    @ViewBuilder let ticket: (CGFloat) -> Ticket
+    @ViewBuilder let ticket: (CGFloat, CGFloat?) -> Ticket
     @ViewBuilder let actions: () -> Actions
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drag: CGFloat = 0
@@ -107,7 +109,8 @@ struct ScheduleSwipeRow<Ticket: View, Actions: View>: View {
         let actionWidth: CGFloat = 74
         let trayWidth = CGFloat(actionCount) * actionWidth
         let reveal = min(trayWidth, max(0, (revealed ? trayWidth : 0) - drag - legacyDrag))
-        return ticket(0)
+        // The fully visible ticket defines the row height, including any skip note.
+        return ticket(0, nil)
             .hidden().accessibilityHidden(true)
             .overlay {
                 GeometryReader { geometry in
@@ -119,7 +122,7 @@ struct ScheduleSwipeRow<Ticket: View, Actions: View>: View {
                             .offset(x: width)
                             .allowsHitTesting(revealed)
                             .accessibilityHidden(!revealed)
-                        ticket(reveal / trayWidth)
+                        ticket(reveal / trayWidth, geometry.size.height)
                             .frame(width: width, height: geometry.size.height, alignment: .leading)
                             .clipped().contentShape(Rectangle())
                     }.frame(width: geometry.size.width, height: geometry.size.height, alignment: .leading)

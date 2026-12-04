@@ -377,6 +377,35 @@ final class ScrollStopperUITests: XCTestCase {
         }
     }
 
+    func testScheduleTicketKeepsHeightWhenSwiped() throws {
+        launch("--qa-focus")
+        tap("home.schedules")
+        let ticket = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'schedule.ticket.'")).firstMatch
+        try XCTSkipUnless(ticket.waitForExistence(timeout: 4), "Needs a saved recurring schedule fixture.")
+        let pendingSkip = ticket.label.contains("Skipping")
+        let full = ticket.frame
+        let newScheduleY = app.buttons["+ New schedule"].frame.minY
+        record("ticket-full-height")
+        ticket.swipeLeft()
+
+        let skip = app.buttons["schedule.swipe.skip"]
+        let delete = app.buttons["schedule.swipe.delete"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 4) && delete.isHittable)
+        record("ticket-swiped-same-height")
+        XCTAssertTrue(skip.label.contains(pendingSkip ? "Undo skip" : "Skip next"), skip.label)
+        XCTAssertLessThan(skip.frame.minX, full.maxX)
+        XCTAssertFalse(ticket.label.contains("9:45"), ticket.label)
+        for frame in [ticket.frame, skip.frame, delete.frame] {
+            XCTAssertEqual(frame.minY, full.minY, accuracy: 1)
+            XCTAssertEqual(frame.maxY, full.maxY, accuracy: 1)
+        }
+        XCTAssertEqual(app.buttons["+ New schedule"].frame.minY, newScheduleY, accuracy: 1)
+        ticket.swipeRight()
+        XCTAssertTrue(delete.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(ticket.frame.height, full.height, accuracy: 1)
+        XCTAssertEqual(ticket.frame.width, full.width, accuracy: 1)
+    }
+
     func testFirstScheduleEnableAndReopen() throws {
         launch("--qa-focus")
         tap("home.schedules")

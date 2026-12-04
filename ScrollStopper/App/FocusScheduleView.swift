@@ -241,10 +241,10 @@ struct FocusScheduleView: View {
         return ScheduleSwipeRow(revealed: revealed, actionCount: skip == nil ? 1 : 2) { open in
             if open { revealedTicket = plan.id }
             else if revealed { revealedTicket = nil }
-        } ticket: { reveal in
+        } ticket: { reveal, height in
             Button { openEditor(plan) } label: {
                 ScheduleTicket(stubColor: plan.enabled && !plan.oneTimeWindowEnded(at: now) ? .duckYellow : .ink.opacity(0.035),
-                               stubWidth: 46 - 19 * reveal) {
+                               stubWidth: 46 - 19 * reveal, height: height) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(plan.name).font(TypeStyle.headline(23)).lineLimit(1).minimumScaleFactor(0.65)
                         savedTicketTiming(plan, window: window, now: now, compact: reveal > 0.45)
