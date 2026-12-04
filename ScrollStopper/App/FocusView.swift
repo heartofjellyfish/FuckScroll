@@ -69,6 +69,11 @@ struct FocusSetupView: View {
             DurationOrientation.set("focus", visible: true)
             guard duckPose == nil else { return }
             minutes = model.manualFocus.lastChoice ?? model.manualFocus.recent.last ?? FocusTimer.defaultMinutes
+            #if DEBUG && targetEnvironment(simulator)
+            if model.rehearsingFocus, let apps = Self.scopeFixture {
+                chosenApps = apps
+            }
+            #endif
             let index = nextDuckPose % duckPoses.count
             duckPose = index
             nextDuckPose = (index + 1) % duckPoses.count
@@ -273,10 +278,15 @@ struct FocusSetupView: View {
                     HStack(spacing: 6) {
                         FocusAppIcons(tokens: [token], limit: 1).accessibilityHidden(true)
                         Group {
-                            if let name = Application(token: token).localizedDisplayName, !name.isEmpty {
+                            if let name = displayName(for: token), !name.isEmpty {
                                 Text(name)
                             } else {
-                                Label(token).labelStyle(.titleOnly)
+                                ViewThatFits(in: .horizontal) {
+                                    Label(token).labelStyle(.titleOnly)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                    Label(token).labelStyle(.titleOnly)
+                                        .multilineTextAlignment(.trailing)
+                                }
                             }
                         }
                         .font(focusNoteFont).lineLimit(1).minimumScaleFactor(0.8)
@@ -288,13 +298,33 @@ struct FocusSetupView: View {
                     Text(model.voice("Choose apps", "选择 App")).font(focusNoteFont)
                 }
                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.mutedInk)
+                    .foregroundStyle(Color.mutedInk).frame(width: 12, alignment: .trailing)
+                    .accessibilityHidden(true)
             }
             .frame(maxWidth: .infinity).frame(height: settingsRowHeight).contentShape(Rectangle())
         }
         .accessibilityIdentifier("focus.chooseApps")
         .buttonStyle(.plain)
     }
+
+    private func displayName(for token: ApplicationToken) -> String? {
+        #if DEBUG && targetEnvironment(simulator)
+        if model.rehearsingFocus, Self.scopeFixture?.count == 1 {
+            return ProcessInfo.processInfo.environment["DUCK_QA_FOCUS_APP_NAME"]
+        }
+        #endif
+        return Application(token: token).localizedDisplayName
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    private static let scopeFixture: [ApplicationToken]? = {
+        guard let argument = ProcessInfo.processInfo.environment["DUCK_QA_FOCUS_APP_COUNT"],
+              let count = Int(argument), (1...10).contains(count) else { return nil }
+        let payloads = (1...count).map { ["data": Data([UInt8($0), 2, 3]).base64EncodedString()] }
+        guard let data = try? JSONEncoder().encode(payloads) else { return nil }
+        return try? JSONDecoder().decode([ApplicationToken].self, from: data)
+    }()
+    #endif
 
     private var startSection: some View {
         VStack(spacing: 3) {

@@ -85,6 +85,30 @@ final class ScrollStopperUITests: XCTestCase {
         record("focus-all-apps")
     }
 
+    func testFocusAppScopeLayoutFromOneToTen() throws {
+        #if targetEnvironment(simulator)
+        var baseline: CGRect?
+        for count in 1...10 {
+            app.launchEnvironment["DUCK_QA_FOCUS_APP_COUNT"] = String(count)
+            app.launchEnvironment["DUCK_QA_FOCUS_APP_NAME"] = "rednote"
+            launch("--qa-focus", "--qa-home-version", "4")
+            tap("home.focus")
+            let scope = app.buttons["focus.chooseApps"]
+            let duration = app.buttons["focus.duration.custom"]
+            let slider = app.buttons["focus.start"]
+            XCTAssertTrue(scope.isHittable && slider.isHittable)
+            XCTAssertEqual(scope.frame.height, duration.frame.height, accuracy: 1)
+            if let baseline { XCTAssertEqual(slider.frame, baseline) }
+            else { baseline = slider.frame }
+            if count == 1 { XCTAssertTrue(scope.label.contains("rednote"), scope.label) }
+            if count > 3 { XCTAssertTrue(scope.label.contains("+\(count - 3)"), scope.label) }
+            record("focus-apps-\(count)")
+        }
+        #else
+        throw XCTSkip("Uses simulated app selections.")
+        #endif
+    }
+
     func testBlockingAllKeepsDuckOnDutyOpen() throws {
         #if targetEnvironment(simulator)
         throw XCTSkip("Requires live Screen Time shields.")

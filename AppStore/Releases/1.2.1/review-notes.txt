@@ -1,4 +1,4 @@
-App Blocker – Duck on Duty 1.2.1 (207), iPhone. No account is required.
+App Blocker – Duck on Duty 1.2.1 (208), iPhone. No account is required.
 
 To try Scheduled Focus, grant individual Screen Time access and add at least one app in On my watch. Tap the calendar on the home screen. Choose a template, set a start and end time at least 15 minutes apart, and tap Enable schedule. Tap the saved ticket to edit or pause it. The three-dot menu lets you skip the next occurrence or delete the schedule.
 
