@@ -6,6 +6,7 @@ struct FocusSession: Codable, Equatable {
     let activityID: String
     var deadline: Date
     let apps: [ApplicationToken]
+    var blocksAll: Bool?
     var startsAt: Date?
 
     func remainingSeconds(at now: Date) -> Int {
@@ -27,6 +28,35 @@ struct FocusExitRoll: Codable, Equatable {
     }
 }
 
+/// Preferences for manual sessions. Scheduled runs never contribute to these shortcuts.
+struct ManualFocusPreferences: Codable {
+    private(set) var lastChoice: Int?
+    private(set) var recent: [Int] = []
+    private(set) var apps: [ApplicationToken]?
+    var shortcuts: [Int] {
+        var result: [Int] = []
+        for value in Array(recent.reversed()) + FocusTimer.durations where !result.contains(value) {
+            result.append(value)
+            if result.count == 3 { break }
+        }
+        return result
+    }
+
+    mutating func choose(_ minutes: Int) {
+        guard FocusTimer.minuteRange.contains(minutes) else { return }
+        lastChoice = minutes
+        guard !shortcuts.contains(minutes) else { return }
+        recent.removeAll { $0 == minutes }
+        recent = Array((recent + [minutes]).suffix(3))
+    }
+
+    mutating func record(minutes: Int, apps: [ApplicationToken]) {
+        choose(minutes)
+        self.apps = apps
+    }
+
+}
+
 enum FocusTimer {
     static let durations = [15, 25, 60]
     static let defaultMinutes = 25
@@ -45,14 +75,15 @@ enum FocusTimer {
     }
 
     @discardableResult
-    static func start(minutes: Int, apps: [ApplicationToken], now: Date = Date()) throws -> FocusSession {
-        guard minuteRange.contains(minutes), !apps.isEmpty else { throw Failure.selection }
+    static func start(minutes: Int, apps: [ApplicationToken], inheritsLimits: Bool = true, blocksAll: Bool = false, now: Date = Date()) throws -> FocusSession {
+        guard minuteRange.contains(minutes), (blocksAll || !apps.isEmpty) else { throw Failure.selection }
         if let previous = try SharedStore.loadProtection().focus {
             guard previous.deadline <= now else { throw Failure.alreadyRunning }
             try end(previous)
         }
         let activity = DeviceActivityName(prefix + UUID().uuidString)
         var session = scheduledSession(activityID: activity.rawValue, minutes: minutes, apps: apps, after: now)
+        session.blocksAll = blocksAll
         let center = DeviceActivityCenter()
         // Register the release before applying any shield. Never wait for the
         // Screen Time daemon while holding the lock shared with its callbacks.
@@ -70,10 +101,13 @@ enum FocusTimer {
             try SharedStore.locked {
                 var value = try SharedStore.loadProtection()
                 guard value.focus == nil else { throw Failure.alreadyRunning }
-                guard Set(value.rules.map(\.token)) == Set(apps), session.deadline > Date() else { throw Failure.selection }
+                guard session.deadline > Date() else { throw Failure.selection }
+                if inheritsLimits && Set(value.rules.map(\.token)) != Set(apps) { throw Failure.selection }
+                session.blocksAll = blocksAll
                 value.focus = session
                 guard SharedStore.persist(value) else { throw Monitoring.ConfigurationError.storage }
-                store.shield.applications = Set(apps)
+                if blocksAll { store.shield.applicationCategories = .all(except: []) }
+                else { store.shield.applications = Set(apps) }
             }
             return session
         } catch {
@@ -140,7 +174,7 @@ enum FocusTimer {
             try end(session)
         } else {
             // Read the shield after any concurrent start has finished committing it.
-            try end(session, when: { store.shield.applications != Set(session.apps) })
+            try end(session, when: { session.blocksAll == true ? store.shield.applicationCategories != .all(except: []) : store.shield.applications != Set(session.apps) })
         }
     }
 
@@ -158,7 +192,7 @@ enum FocusTimer {
 
     static func blocks(_ token: ApplicationToken, at now: Date = Date()) -> Bool {
         guard let session = SharedStore.protection.focus, session.deadline > now else { return false }
-        return session.apps.contains(token)
+        return session.blocksAll == true || session.apps.contains(token)
     }
 
     enum Failure: Error { case selection, alreadyRunning, earlyExitUsed, noWinningRoll, invalidGuess }

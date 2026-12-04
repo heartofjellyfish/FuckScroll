@@ -46,7 +46,7 @@ privacyref = ref('ScrollStopper/Resources/PrivacyInfo.xcprivacy','text.xml')
 products = []
 target_ids = []
 extension_ids = []
-common = {'DEVELOPMENT_TEAM':'47C4WT5UPR','SDKROOT':'iphoneos','IPHONEOS_DEPLOYMENT_TARGET':'17.4','SWIFT_VERSION':'5.0','TARGETED_DEVICE_FAMILY':'1','CODE_SIGN_STYLE':'Automatic','CURRENT_PROJECT_VERSION':'152','MARKETING_VERSION':'1.2.1','CLANG_ENABLE_MODULES':'YES','SWIFT_EMIT_LOC_STRINGS':'YES','ENABLE_USER_SCRIPT_SANDBOXING':'YES','SUPPORTED_PLATFORMS':'iphoneos iphonesimulator','SUPPORTS_MACCATALYST':'NO','SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD':'NO'}
+common = {'DEVELOPMENT_TEAM':'47C4WT5UPR','SDKROOT':'iphoneos','IPHONEOS_DEPLOYMENT_TARGET':'17.4','SWIFT_VERSION':'5.0','TARGETED_DEVICE_FAMILY':'1','CODE_SIGN_STYLE':'Automatic','CURRENT_PROJECT_VERSION':'205','MARKETING_VERSION':'1.2.1','CLANG_ENABLE_MODULES':'YES','SWIFT_EMIT_LOC_STRINGS':'YES','ENABLE_USER_SCRIPT_SANDBOXING':'YES','SUPPORTED_PLATFORMS':'iphoneos iphonesimulator','SUPPORTS_MACCATALYST':'NO','SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD':'NO'}
 for name,bundle,sources,ext,principal in target_specs:
     product = add(name+'product','PBXFileReference',explicitFileType='wrapper.app-extension' if ext else 'wrapper.application',includeInIndex=0,path=name+('.appex' if ext else '.app'),sourceTree='BUILT_PRODUCTS_DIR')
     products.append(product)
@@ -64,7 +64,7 @@ for name,bundle,sources,ext,principal in target_specs:
     info={'CFBundleDisplayName':'Scroll Stopper' if not ext else name,'CFBundleExecutable':'$(EXECUTABLE_NAME)','CFBundleIdentifier':'$(PRODUCT_BUNDLE_IDENTIFIER)','CFBundleInfoDictionaryVersion':'6.0','CFBundleName':'$(PRODUCT_NAME)','CFBundlePackageType':'XPC!' if ext else 'APPL','CFBundleShortVersionString':'$(MARKETING_VERSION)','CFBundleVersion':'$(CURRENT_PROJECT_VERSION)'}
     if ext: info['NSExtension']={'NSExtensionPointIdentifier':ext,'NSExtensionPrincipalClass':'$(PRODUCT_MODULE_NAME).'+principal}
     else:
-        info.update({'LSRequiresIPhoneOS':True,'UILaunchScreen':{'UIColorName':'LaunchPaper'},'UIApplicationSceneManifest':{'UIApplicationSupportsMultipleScenes':False},'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait'],'CFBundleURLTypes':[{'CFBundleURLSchemes':['scrollstopper'],'CFBundleURLName':bundle}]})
+        info.update({'LSRequiresIPhoneOS':True,'UILaunchScreen':{'UIColorName':'LaunchPaper'},'UIApplicationSceneManifest':{'UIApplicationSupportsMultipleScenes':False},'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'],'CFBundleURLTypes':[{'CFBundleURLSchemes':['scrollstopper'],'CFBundleURLName':bundle}]})
     plist('Config/'+name+'-Info.plist',info)
     plist('Config/'+name+'.entitlements',{'com.apple.developer.family-controls':True,'com.apple.security.application-groups':['group.com.heartofjellyfish.scrollstopper']})
     settings=common|{'PRODUCT_BUNDLE_IDENTIFIER':bundle,'PRODUCT_NAME':'$(TARGET_NAME)','INFOPLIST_FILE':'Config/'+name+'-Info.plist','CODE_SIGN_ENTITLEMENTS':'Config/'+name+'.entitlements','GENERATE_INFOPLIST_FILE':'NO'}

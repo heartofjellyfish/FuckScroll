@@ -20,12 +20,465 @@ final class ScrollStopperUITests: XCTestCase {
         XCTAssertTrue(element.isHittable, "Cannot reach action: \(id)")
         element.tap()
     }
+    private func slideFocus(to fraction: CGFloat = 0.99) {
+        let slider = app.buttons["focus.start"]
+        let origin = slider.coordinate(withNormalizedOffset: CGVector(dx: 0.065, dy: 0.5))
+        let end = slider.coordinate(withNormalizedOffset: CGVector(dx: fraction, dy: 0.5))
+        origin.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+
+    func testFocusSlideCancelsAndStarts() {
+        launch("--qa-focus")
+        tap("home.focus")
+        slideFocus(to: 0.56)
+        XCTAssertTrue(app.buttons["focus.start"].isHittable)
+        XCTAssertFalse(app.staticTexts["focus.active"].exists)
+        slideFocus()
+        XCTAssertTrue(app.staticTexts["focus.celebration"].exists)
+        record("focus-slide-confirmation")
+        XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 6))
+    }
+
+    func testFocusHoldDoesNotStart() {
+        launch("--qa-focus")
+        tap("home.focus")
+        let start = app.buttons["focus.start"]
+        start.tap()
+        XCTAssertTrue(start.isHittable)
+        XCTAssertFalse(app.staticTexts["focus.active"].exists)
+        start.press(forDuration: 1.85)
+        XCTAssertTrue(start.isHittable)
+        XCTAssertFalse(app.staticTexts["focus.active"].exists)
+    }
+
     private func record(_ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
+    func testFocusAllPickerKeepsCardStill() throws {
+        #if targetEnvironment(simulator)
+        launch("--qa-focus")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DUCK_DEVICE_SCHEDULE_CHECK"] == "1")
+        app.launch()
+        #endif
+        tap("home.focus")
+        let start = app.buttons["focus.start"]
+        let duration = app.buttons["focus.duration.custom"]
+        let startFrame = start.frame
+        let durationFrame = duration.frame
+        tap("focus.chooseApps")
+        tap("focus.pickAll")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(
+            format: "label IN %@", ["All blockable apps", "全部可屏蔽的 App"]
+        )).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.isEnabled)
+        XCTAssertEqual(duration.frame, durationFrame)
+        XCTAssertEqual(start.frame, startFrame)
+        record("focus-all-apps")
+    }
+
+    func testBlockingAllKeepsDuckOnDutyOpen() throws {
+        #if targetEnvironment(simulator)
+        throw XCTSkip("Requires live Screen Time shields.")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DUCK_DEVICE_SCHEDULE_CHECK"] == "1")
+        app.launch()
+        tap("home.focus")
+        tap("focus.chooseApps")
+        tap("focus.pickAll")
+        defer {
+            app.terminate()
+            app.launchArguments = ["--reset-manual-focus"]
+            app.launch()
+        }
+        slideFocus()
+        XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 8))
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 8))
+        #endif
+    }
+
+    func testFocusNowEntryAndTicketInspector() throws {
+        #if targetEnvironment(simulator)
+        launch("--qa-focus", "--qa-home-version", "4")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DUCK_DEVICE_SCHEDULE_CHECK"] == "1")
+        app.launch()
+        try XCTSkipUnless(app.buttons["home.schedules"].waitForExistence(timeout: 5), "Home must be available.")
+        #endif
+        let focus = app.buttons["home.focus"]
+        let schedules = app.buttons["home.schedules"]
+        let settings = app.buttons["home.settings"]
+        XCTAssertTrue(schedules.waitForExistence(timeout: 5) && focus.exists && settings.exists)
+        XCTAssertEqual(schedules.frame.midY, focus.frame.midY, accuracy: 1)
+        XCTAssertEqual(schedules.frame.midY, settings.frame.midY, accuracy: 1)
+        XCTAssertLessThanOrEqual(focus.frame.maxX, schedules.frame.minX)
+        XCTAssertLessThanOrEqual(schedules.frame.maxX, settings.frame.minX)
+        XCTAssertGreaterThanOrEqual(schedules.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(schedules.frame.height, 44)
+        record("home-schedule-entry")
+        tap("home.schedules")
+        XCTAssertTrue(app.buttons["schedules.close"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["focus.start"].exists)
+        record("focus-schedules")
+        if !app.buttons["schedule.template.0"].exists {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH '+' OR label BEGINSWITH '＋'")).firstMatch.tap()
+        }
+        tap("schedule.template.0")
+        XCTAssertTrue(app.buttons["schedule.time"].isHittable)
+        record("ticket-inspector")
+        tap("schedule.back")
+        if app.buttons["schedule.close"].exists { tap("schedule.close") }
+        tap("schedules.close")
+
+        tap("home.focus")
+        XCTAssertTrue(app.buttons["focus.start"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["focus.schedules"].exists)
+        XCTAssertLessThan(app.buttons["focus.chooseApps"].frame.midY, app.buttons["focus.start"].frame.midY)
+        record("focus-now-entry")
+        tap("focus.duration.custom")
+        let close = app.buttons["focus.custom.cancel"]
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 3))
+    }
+
+    func testScheduledFocusTemplates() {
+        launch("--qa-focus")
+        tap("home.schedules")
+        for index in 0..<3 {
+            let ticket = app.buttons["schedule.template.\(index)"]
+            XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+            XCTAssertGreaterThanOrEqual(ticket.frame.height, 82)
+        }
+        XCTAssertTrue(app.staticTexts["Choose a template"].exists)
+        XCTAssertTrue(app.staticTexts["Pick one, then edit and enable it."].exists)
+        record("new-schedule-template-tickets")
+        tap("schedule.template.1")
+        XCTAssertTrue(app.textFields["Name"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.textFields["Name"].value as? String, "Bedtime")
+        let name = app.textFields["Name"]
+        let pencil = app.buttons["schedule.rename"]
+        XCTAssertTrue(pencil.isHittable)
+        XCTAssertGreaterThanOrEqual(pencil.frame.minX, name.frame.maxX)
+        XCTAssertLessThanOrEqual(pencil.frame.minX - name.frame.maxX, 8)
+        XCTAssertLessThan(pencil.frame.midX, app.frame.midX)
+        XCTAssertEqual(app.buttons["schedule.save"].label, "Enable schedule")
+        XCTAssertFalse(app.buttons["schedule.close"].exists)
+        XCTAssertFalse(app.buttons["schedule.more"].exists)
+        tap("schedule.back")
+        XCTAssertTrue(app.staticTexts["Choose a template"].exists)
+        tap("schedule.template.1")
+        record("bedtime-ticket")
+        tap("schedule.time")
+        record("schedule-both-times")
+        let wheelsPerClock = app.pickerWheels.count / 2
+        XCTAssertTrue([2, 3].contains(wheelsPerClock))
+        app.pickerWheels.element(boundBy: wheelsPerClock + 1).adjust(toPickerWheelValue: "15")
+        tap("schedule.time")
+        XCTAssertTrue(app.buttons["schedule.time"].label.contains("15"))
+        tap("schedule.repeat")
+        for day in 1...7 { XCTAssertTrue(app.buttons["schedule.day.\(day)"].exists) }
+        tap("schedule.day.2")
+        XCTAssertFalse(app.buttons["schedule.day.2"].isSelected)
+        record("repeat-weekday-dots")
+        tap("Weekends")
+        XCTAssertFalse(app.buttons["schedule.day.2"].exists)
+        XCTAssertTrue(app.buttons["schedule.repeat"].label.contains("Weekends"))
+        tap("schedule.repeat")
+        tap("schedule.day.2")
+        XCTAssertTrue(app.buttons["schedule.repeat.done"].isHittable)
+        tap("schedule.repeat.done")
+        XCTAssertFalse(app.buttons["schedule.day.2"].exists)
+        XCTAssertTrue(app.buttons["schedule.repeat"].label.contains("Mon"))
+        XCTAssertTrue(app.buttons["schedule.access"].exists)
+        XCTAssertFalse(app.buttons["schedule.mode"].exists)
+        XCTAssertFalse(app.buttons["Allow only selected apps"].exists)
+    }
+
+    func testScheduleClockSwipeAndCollapse() throws {
+        #if targetEnvironment(simulator)
+        launch("--qa-focus")
+        #else
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DUCK_DEVICE_SCHEDULE_CHECK"] == "1")
+        app.launch()
+        #endif
+        tap("home.schedules")
+        if !app.buttons["schedule.template.0"].exists {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH '+' OR label BEGINSWITH '＋'")).firstMatch.tap()
+        }
+        tap("schedule.template.0")
+        let ticket = app.buttons["schedule.time"]
+        let before = ticket.label
+        tap("schedule.time")
+        let wheels = app.pickerWheels
+        let minuteWheel = wheels.element(boundBy: 1)
+        func drag(_ wheel: XCUIElement, up: Bool) {
+            let bottom = wheel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.80))
+            let top = wheel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.20))
+            (up ? bottom : top).press(forDuration: 0.12, thenDragTo: up ? top : bottom)
+        }
+        drag(minuteWheel, up: true)
+        let changed = ticket.label
+        XCTAssertNotEqual(changed, before, "A real upward swipe must commit the new time")
+        tap("schedule.time")
+        XCTAssertEqual(wheels.count, 0)
+        XCTAssertEqual(ticket.label, changed)
+        tap("schedule.time")
+        drag(minuteWheel, up: false)
+        XCTAssertNotEqual(ticket.label, changed)
+        let endWheel = wheels.element(boundBy: wheels.count / 2 + 1)
+        let beforeEnd = ticket.label
+        drag(endWheel, up: true)
+        XCTAssertNotEqual(ticket.label, beforeEnd)
+        record("ticket-clock-after-swipes")
+        tap("schedule.time.done")
+        XCTAssertEqual(wheels.count, 0)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let top = app.buttons["schedule.back"].frame.minY
+        origin.withOffset(CGVector(dx: 28, dy: top - app.frame.minY - 30)).tap()
+        XCTAssertTrue(app.buttons["schedule.template.0"].waitForExistence(timeout: 5))
+    }
+
+    #if targetEnvironment(simulator)
+    func testSavedOvernightTicketShowsBothTimes() throws {
+        launch("--qa-focus")
+        tap("home.schedules")
+        let ticket = app.buttons["schedule.ticket.92B535C6-96B0-4879-8250-E9DCB05033EC"]
+        try XCTSkipUnless(ticket.waitForExistence(timeout: 4), "Needs the overnight schedule fixture.")
+        XCTAssertTrue(ticket.label.contains("Bedtime") && ticket.label.contains("in 4 days"), ticket.label)
+        XCTAssertTrue(ticket.label.contains("11:35") && ticket.label.contains("7:10"), ticket.label)
+        record("overnight-ticket-up-next")
+        ticket.swipeLeft()
+        XCTAssertTrue(app.buttons["schedule.swipe.delete"].waitForExistence(timeout: 4))
+        XCTAssertTrue(ticket.label.contains("Bedtime") && ticket.label.contains("in 4 days"), ticket.label)
+        XCTAssertFalse(ticket.label.contains("11:35") || ticket.label.contains("7:10"), ticket.label)
+        record("overnight-ticket-swiped")
+    }
+
+    func testSavedScheduleEditorFitsWithoutScrolling() throws {
+        launch("--qa-focus")
+        tap("home.schedules")
+        let ticket = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'schedule.ticket.'")).firstMatch
+        try XCTSkipUnless(ticket.waitForExistence(timeout: 3), "Needs a saved recurring schedule in the simulator.")
+        let ticketID = ticket.identifier
+        if ticketID == "schedule.ticket.DE9373C1-F5D1-4252-BD67-E89FAB2A0F1A" {
+            XCTAssertTrue(ticket.label.contains("9:00") && ticket.label.contains("9:45"), ticket.label)
+            XCTAssertTrue(ticket.label.contains("Blocks 4 apps"), ticket.label)
+            XCTAssertLessThan(ticket.frame.height, 99)
+        }
+        record("saved-ticket-up-next")
+        ticket.swipeLeft()
+        let swipeDelete = app.buttons["schedule.swipe.delete"]
+        XCTAssertTrue(swipeDelete.waitForExistence(timeout: 4) && swipeDelete.isHittable)
+        XCTAssertTrue(app.buttons["schedule.swipe.skip"].isHittable)
+        XCTAssertFalse(app.buttons["schedule.save"].exists)
+        if ticketID == "schedule.ticket.DE9373C1-F5D1-4252-BD67-E89FAB2A0F1A" {
+            XCTAssertTrue(ticket.label.contains("Deep work") && ticket.label.contains("Blocks 4 apps"), ticket.label)
+            XCTAssertFalse(ticket.label.contains("9:00") || ticket.label.contains("9:45"), ticket.label)
+        }
+        record("saved-ticket-swiped")
+        swipeDelete.tap()
+        XCTAssertTrue(app.staticTexts["Delete this schedule?"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Deep work"].exists)
+        record("schedule-delete-from-list")
+        tap("schedule.delete.cancel")
+        XCTAssertTrue(ticket.isHittable)
+        ticket.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.50)).tap()
+        let save = app.buttons["schedule.save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertEqual(save.label, "Save changes")
+        let back = app.buttons["schedule.back"]
+        let more = app.buttons["schedule.more"]
+        XCTAssertTrue(back.isHittable && more.isHittable)
+        XCTAssertFalse(app.buttons["schedule.close"].exists)
+        XCTAssertEqual(back.frame.midY, more.frame.midY, accuracy: 1)
+        XCTAssertLessThan(app.frame.maxX - more.frame.midX, 70)
+        let menuButtonBottom = more.frame.maxY
+        let delete = app.buttons["schedule.menu.delete"]
+        let enabled = app.descendants(matching: .any).matching(identifier: "schedule.enabled").firstMatch
+        XCTAssertTrue(enabled.isHittable)
+        XCTAssertGreaterThanOrEqual(save.frame.minY, enabled.frame.maxY - 1)
+        let art = app.images["schedule.editor.duck"]
+        XCTAssertTrue(art.exists)
+        let artOrigin = art.frame.origin
+        let titleOrigin = app.textFields["Name"].frame.origin
+        let saveY = save.frame.midY
+        XCTAssertFalse(delete.exists)
+        let repeatRow = app.buttons["schedule.repeat"]
+        let originalY = repeatRow.frame.midY
+        app.buttons["schedule.access"].swipeUp(velocity: .slow)
+        XCTAssertEqual(repeatRow.frame.midY, originalY, accuracy: 1)
+        record("saved-schedule-one-page")
+        tap("schedule.more")
+        let skip = app.buttons["schedule.menu.skip"]
+        XCTAssertTrue(delete.isHittable && skip.isHittable)
+        XCTAssertEqual(skip.frame.minY, menuButtonBottom, accuracy: 14)
+        record("saved-schedule-editor-menu")
+        tap("schedule.menu.skip")
+        tap("schedule.more")
+        XCTAssertTrue(app.buttons["schedule.menu.skip"].label.contains("Undo skip"))
+        tap("schedule.menu.skip")
+        tap("schedule.more")
+        tap("schedule.menu.delete")
+        XCTAssertTrue(app.staticTexts["Delete this schedule?"].waitForExistence(timeout: 4))
+        record("schedule-delete-from-editor")
+        tap("schedule.delete.cancel")
+
+        tap("schedule.time")
+        XCTAssertTrue(save.isHittable && app.buttons["schedule.more"].isHittable && app.buttons["schedule.time.done"].isHittable)
+        XCTAssertEqual(save.frame.midY, saveY, accuracy: 1)
+        XCTAssertLessThanOrEqual(save.frame.maxY, app.frame.maxY)
+        record("saved-schedule-time-one-page")
+        tap("schedule.time.done")
+        tap("schedule.repeat")
+        for day in 1...7 { XCTAssertTrue(app.buttons["schedule.day.\(day)"].isHittable) }
+        XCTAssertTrue(app.buttons["Weekends"].isHittable && save.isHittable)
+        XCTAssertEqual(art.frame.origin, artOrigin)
+        XCTAssertEqual(app.textFields["Name"].frame.origin, titleOrigin)
+        XCTAssertEqual(save.frame.midY, saveY, accuracy: 1)
+        record("saved-schedule-repeat-one-page")
+        tap("schedule.time")
+        XCTAssertFalse(app.buttons["schedule.day.2"].exists)
+        XCTAssertTrue(app.buttons["schedule.time.done"].isHittable)
+        tap("schedule.repeat")
+        XCTAssertEqual(app.pickerWheels.count, 0)
+        tap("Once")
+        XCTAssertTrue(app.datePickers.firstMatch.isHittable && save.isHittable)
+        XCTAssertEqual(art.frame.origin, artOrigin)
+        XCTAssertEqual(save.frame.midY, saveY, accuracy: 1)
+        record("saved-schedule-once-one-page")
+        tap("schedule.repeat.done")
+        XCTAssertFalse(app.datePickers.firstMatch.exists)
+        record("saved-schedule-after-repeat-done")
+
+        if ticketID == "schedule.ticket.DE9373C1-F5D1-4252-BD67-E89FAB2A0F1A" {
+            enabled.tap()
+            tap("schedule.save")
+            XCTAssertTrue(ticket.waitForExistence(timeout: 5) && ticket.label.contains("Paused"))
+            tap("+ New schedule")
+            tap("schedule.template.0")
+            tap("schedule.back")
+            XCTAssertTrue(app.staticTexts["Choose a template"].isHittable)
+            tap("schedule.close")
+            ticket.swipeLeft()
+            tap("schedule.swipe.delete")
+            tap("schedule.delete.confirm")
+            XCTAssertTrue(app.staticTexts["Choose a template"].waitForExistence(timeout: 5))
+        }
+    }
+
+    func testFirstScheduleEnableAndReopen() throws {
+        launch("--qa-focus")
+        tap("home.schedules")
+        tap("schedule.template.1")
+        let save = app.buttons["schedule.save"]
+        try XCTSkipUnless(save.isEnabled, "Needs a selected app in the simulator’s Your limits.")
+        tap("schedule.back")
+        XCTAssertTrue(app.staticTexts["Choose a template"].exists)
+        tap("schedule.template.1")
+        tap("schedule.save")
+        let tickets = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'schedule.ticket.'"))
+        if !tickets.firstMatch.waitForExistence(timeout: 5) {
+            // CoreSimulator lacks Screen Time authorization. Failed registration
+            // must leave the draft editable and must never create an enabled ticket.
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'not been authorized'")).firstMatch.exists, app.debugDescription)
+            XCTAssertTrue(save.isEnabled)
+            tap("schedule.back")
+            tap("schedules.close")
+            tap("home.schedules")
+            XCTAssertTrue(app.staticTexts["Choose a template"].waitForExistence(timeout: 5))
+            return
+        }
+        XCTAssertEqual(tickets.count, 1)
+        let ticket = tickets.firstMatch
+        XCTAssertTrue(ticket.label.contains("Bedtime") && ticket.label.contains("Blocks"))
+        tap("schedules.close")
+        tap("home.schedules")
+        XCTAssertTrue(ticket.waitForExistence(timeout: 5))
+        record("first-enabled-ticket")
+        ticket.tap()
+        XCTAssertEqual(save.label, "Save changes")
+        tap("schedule.more")
+        tap("schedule.menu.delete")
+        tap("Delete")
+        XCTAssertTrue(app.staticTexts["Choose a template"].waitForExistence(timeout: 5))
+    }
+
+    func testScheduleEditorReturnsToTemplateChooser() throws {
+        launch("--qa-focus")
+        tap("home.schedules")
+        try XCTSkipUnless(app.buttons["+ New schedule"].waitForExistence(timeout: 4), "Needs a saved schedule fixture.")
+        tap("+ New schedule")
+        tap("schedule.template.0")
+        let back = app.buttons["schedule.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        record("schedule-editor-over-templates")
+        tap("schedule.back")
+        XCTAssertTrue(app.buttons["schedule.template.0"].isHittable)
+        XCTAssertFalse(app.buttons["schedule.save"].exists)
+    }
+
+    func testOverlappingScheduleTickets() throws {
+        launch("--qa-focus")
+        tap("home.schedules")
+        let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'View all schedules'")).firstMatch
+        if all.waitForExistence(timeout: 2) { all.tap() }
+        let tickets = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'schedule.ticket.'"))
+        try XCTSkipUnless(tickets.matching(NSPredicate(format: "label BEGINSWITH 'QA Reading'")).firstMatch.exists,
+                          "Needs the overlapping schedule fixture.")
+        let rows = tickets.allElementsBoundByIndex
+        XCTAssertEqual(rows.count, 4, rows.map { "\($0.identifier) \($0.label) \($0.frame)" }.joined(separator: "\n"))
+        XCTAssertTrue(rows[0].label.contains("QA Reading") && rows[0].label.contains("On now") && rows[0].label.contains("Blocks"))
+        XCTAssertTrue(rows[1].label.contains("QA Writing") && rows[1].label.contains("On now") && rows[1].label.contains("Allows only"))
+        XCTAssertTrue(rows[2].label.contains("QA Next") && !rows[2].label.contains("On now") && !rows[2].label.contains("Paused"))
+        XCTAssertTrue(rows[3].label.contains("Paused"))
+        record("overlapping-and-upcoming-schedules")
+    }
+    #else
+    func testEnabledTicketOnPairedPhone() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["DUCK_DEVICE_SCHEDULE_CHECK"] == "1")
+        app.launch()
+        tap("home.schedules")
+        let tickets = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'schedule.ticket.'"))
+        let original = Set(tickets.allElementsBoundByIndex.map(\.identifier))
+        let hour = Calendar.current.component(.hour, from: Date())
+        let template = "schedule.template." + ((8...21).contains(hour) ? "1" : "0")
+        func startDraft() {
+            if !original.isEmpty {
+                app.buttons.matching(NSPredicate(format: "label BEGINSWITH '+' OR label BEGINSWITH '＋'")).firstMatch.tap()
+            }
+            tap(template)
+        }
+        startDraft()
+        tap("schedule.back")
+        if app.buttons["schedule.close"].exists { tap("schedule.close") }
+        tap("schedules.close")
+        tap("home.schedules")
+        XCTAssertEqual(Set(tickets.allElementsBoundByIndex.map(\.identifier)), original)
+        startDraft()
+        XCTAssertTrue(app.buttons["schedule.save"].isEnabled, "Select an app in Your limits before the hardware check.")
+        tap("schedule.save")
+        let newTickets = tickets.matching(NSPredicate(format: "NOT (identifier IN %@)", Array(original)))
+        XCTAssertTrue(newTickets.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        let id = newTickets.firstMatch.identifier
+        tap("schedules.close")
+        tap("home.schedules")
+        XCTAssertTrue(app.buttons[id].waitForExistence(timeout: 5))
+        record("enabled-schedule-on-iphone")
+        tap(id)
+        tap("schedule.more")
+        tap("schedule.menu.delete")
+        app.buttons.matching(NSPredicate(format: "label IN %@", ["Delete","删除","刪除"])).firstMatch.tap()
+        XCTAssertTrue(app.buttons[id].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(Set(tickets.allElementsBoundByIndex.map(\.identifier)), original)
+    }
+    #endif
+
     func testFocusKeepsLosingRollAndTheJokeDoesNotExit() {
         launch("--qa-focus", "--qa-home-version", "1")
         let focus = app.buttons["home.focus"]
@@ -38,16 +491,12 @@ final class ScrollStopperUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(focus.frame.height, 44)
         record("focus-home")
         tap("home.focus")
-        let note = app.staticTexts["focus.exitAllowance"]
-        XCTAssertEqual(note.label, "Leaving early won’t be that easy.")
-        XCTAssertGreaterThanOrEqual(note.frame.minY, app.buttons["focus.start"].frame.maxY)
-        XCTAssertTrue(app.buttons["focus.duration.25"].isSelected)
-        tap("focus.duration.15")
-        XCTAssertTrue(app.buttons["focus.duration.15"].isSelected)
+        XCTAssertFalse(app.staticTexts["One roll to leave early."].exists)
+        XCTAssertTrue(app.buttons["focus.duration.custom"].label.contains("25"))
         record("focus-setup")
-        tap("focus.start")
+        slideFocus()
         XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 6))
-        XCTAssertNotNil(app.staticTexts["focus.countdown"].label.range(of: #"^(15:00|14:[0-5][0-9])$"#, options: .regularExpression))
+        XCTAssertNotNil(app.staticTexts["focus.countdown"].label.range(of: #"^(25:00|24:[0-5][0-9])$"#, options: .regularExpression))
         record("focus-running")
         tap("focus.end")
         let firstDie = app.buttons["focus.guess.1"]
@@ -136,7 +585,7 @@ final class ScrollStopperUITests: XCTestCase {
         launch("--qa-focus", "--qa-winning-roll", "--rehearsal-paused")
         XCTAssertTrue(app.staticTexts["OFF DUTY"].waitForExistence(timeout: 5))
         tap("home.focus")
-        tap("focus.start")
+        slideFocus()
         tap("focus.end")
         tap("focus.guess.3")
         tap("focus.roll")
@@ -147,10 +596,11 @@ final class ScrollStopperUITests: XCTestCase {
         tap("focus.claimRoll")
         XCTAssertTrue(app.staticTexts["OFF DUTY"].waitForExistence(timeout: 5))
         tap("home.focus")
-        XCTAssertEqual(app.staticTexts["focus.exitAllowance"].label, "No early exit today.")
+        XCTAssertTrue(app.buttons["focus.chooseApps"].exists)
+        XCTAssertFalse(app.staticTexts["No early exit today."].exists)
         XCTAssertFalse(app.buttons["focus.resetExit"].exists)
         record("focus-setup-used")
-        tap("focus.start")
+        slideFocus()
         tap("focus.end")
         XCTAssertEqual(app.staticTexts["focus.exitUnavailable"].label, "No early exit today.")
         XCTAssertTrue(app.staticTexts["focus.exitCountdown"].exists)
@@ -159,6 +609,33 @@ final class ScrollStopperUITests: XCTestCase {
         record("focus-exit-used")
         tap("focus.keepFocusing")
         XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 5))
+    }
+    func testMixedHourShortcuts() {
+        launch("--qa-focus")
+        tap("home.focus")
+        for (target, increments) in [(85, 1), (745, 11)] {
+            tap("focus.duration.custom")
+            let hours = app.descendants(matching: .any).matching(identifier: "focus.custom.hours").firstMatch
+            for _ in 0..<increments {
+                hours.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+            }
+            tap("focus.custom.deal")
+            XCTAssertTrue(app.buttons["focus.duration.custom"].label.contains(String(target / 60)))
+            XCTAssertTrue(app.buttons["focus.duration.custom"].label.contains("25"))
+        }
+    }
+    func testLandscapeDurationAndClose() {
+        launch("--qa-focus")
+        tap("home.focus")
+        tap("focus.duration.custom")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(app.buttons["focus.custom.deal"].isHittable)
+        XCTAssertGreaterThan(app.frame.width, app.frame.height)
+        tap("focus.custom.cancel")
+        tap("focus.duration.custom")
+        tap("focus.custom.deal")
+        XCTAssertTrue(app.buttons["focus.duration.custom"].label.contains("25"))
     }
     func testCustomFocusDurationUsesPaperWheels() {
         launch("--qa-focus")
@@ -182,8 +659,7 @@ final class ScrollStopperUITests: XCTestCase {
             XCTAssertEqual(hours.value as? String, "1")
         }
         tap("focus.custom.deal")
-        XCTAssertTrue(app.buttons["focus.duration.custom"].isSelected)
-        XCTAssertFalse(app.buttons["focus.duration.25"].isSelected)
+        XCTAssertTrue(app.buttons["focus.duration.custom"].label.contains("26"))
         record("focus-custom-selected")
         tap("focus.duration.custom")
         XCTAssertEqual(hours.value as? String, "1")
@@ -191,7 +667,7 @@ final class ScrollStopperUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.5)
         record("focus-custom-duration")
         tap("focus.custom.deal")
-        tap("focus.start")
+        slideFocus()
         XCTAssertTrue(app.staticTexts["focus.active"].waitForExistence(timeout: 6))
         XCTAssertNotNil(app.staticTexts["focus.countdown"].label.range(of: #"^\d+:\d{2}:\d{2}$"#, options: .regularExpression))
     }

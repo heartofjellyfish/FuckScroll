@@ -9,6 +9,7 @@ struct HomeView: View {
     @State private var homeVersion = 1
     @State private var selectedHome = false
     @State private var showFocus = false
+    @State private var showSchedules = false
     private var canResume: Bool { model.dutyStatus == .off || model.dutyStatus == .starting }
     private var headline: String { model.voice(HomeDuckContent.entries[homeVersion - 1].0, HomeDuckContent.entries[homeVersion - 1].1) }
     private func selectHome() {
@@ -39,7 +40,7 @@ struct HomeView: View {
         lastSelection = Date()
     }
     var body: some View {
-        Group {
+        ZStack {
             if let focus = model.focusSession {
                 FocusRunningView(session: focus)
             } else {
@@ -53,6 +54,7 @@ struct HomeView: View {
                 FocusSetupView { showFocus = false }
             }
         }
+        .sheet(isPresented: $showSchedules) { FocusScheduleView() }
     }
 
     private var regularHome: some View {
@@ -87,7 +89,7 @@ struct HomeView: View {
                         }
                         Spacer()
                         HStack(spacing: 5) {
-                            if model.canShowFocus {
+                            if model.canOpenFocus {
                                 Button { showFocus = true } label: {
                                     FocusStopwatch()
                                         .frame(width: 44, height: 44)
@@ -97,6 +99,16 @@ struct HomeView: View {
                                 .disabled(model.saving || model.changingFocus)
                                 .accessibilityLabel(model.voice("Focus time", "专注时间"))
                                 .accessibilityIdentifier("home.focus")
+
+                                Button { withoutScheduleAnimation { showSchedules = true } } label: {
+                                    Image(systemName: "calendar")
+                                        .font(.system(size: 22, weight: .bold))
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(model.voice("Schedules", "定时计划"))
+                                .accessibilityIdentifier("home.schedules")
                             }
                             Button { model.showSettings = true } label: {
                                 Image(systemName: "slider.horizontal.3").font(.system(size: 23, weight: .black)).frame(width: 44, height: 44)
@@ -125,14 +137,16 @@ struct HomeView: View {
                     if !model.rules.isEmpty || !entries.isEmpty {
                         Button { model.edit() } label: {
                             HStack(spacing: 6) {
+                                Text(entries.isEmpty ? model.voice("On my watch", "我来盯着")
+                                                     : model.voice("Your limits", "使用限度"))
+                                    .font(TypeStyle.headline(21))
                                 if entries.isEmpty {
+                                    Spacer()
                                     ForEach(Array(model.rules.prefix(4))) { rule in
                                         Label(rule.token).labelStyle(.iconOnly).fixedSize()
                                     }
                                     if model.rules.count > 4 { Text("+\(model.rules.count - 4)") }
-                                    Spacer()
                                 }
-                                Text(model.voice("Your limits", "使用限度")).font(TypeStyle.headline(21))
                                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .bold))
                             }.padding(.horizontal, 13).frame(maxWidth: .infinity, minHeight: 44)
                                 .contentShape(Rectangle())
@@ -189,11 +203,22 @@ struct HomeView: View {
 private struct FocusStopwatch: View {
     var body: some View {
         Canvas { context, size in
-            let x = size.width / 2
+            let x = size.width / 2 + 1.5
             let y = size.height / 2
-            // Coordinates and stroke weights are taken from the approved A mockup.
             let face = Path(ellipseIn: CGRect(x: x - 9.5, y: y - 7.2, width: 19, height: 19))
             context.stroke(face, with: .color(.ink), lineWidth: 2.55)
+
+            let lightning = Path { path in
+                path.addLines([
+                    CGPoint(x: x - 6.5, y: y - 14.2),
+                    CGPoint(x: x - 15.8, y: y - 2),
+                    CGPoint(x: x - 10.1, y: y - 2),
+                    CGPoint(x: x - 13, y: y + 6.6),
+                    CGPoint(x: x - 2.9, y: y - 5.6),
+                    CGPoint(x: x - 8.6, y: y - 5.6)
+                ])
+                path.closeSubpath()
+            }
 
             func stroke(_ points: [CGPoint], width: CGFloat) {
                 let path = Path { $0.addLines(points) }
@@ -210,8 +235,12 @@ private struct FocusStopwatch: View {
                 CGPoint(x: x, y: y + 2.5),
                 CGPoint(x: x + 3.2, y: y + 4.4)
             ], width: 1.9)
+
+            context.fill(lightning, with: .color(.duckYellow))
+            context.stroke(lightning, with: .color(.ink),
+                           style: StrokeStyle(lineWidth: 1.35, lineJoin: .round))
         }
-        .frame(width: 28, height: 28)
+        .frame(width: 33, height: 32)
     }
 }
 

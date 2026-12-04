@@ -257,6 +257,14 @@ struct ComicFrame: Shape {
     }
 }
 
+extension View {
+    func limitsTimeKey() -> some View {
+        let shape = RoundedRectangle(cornerRadius: 5)
+        return background { shape.fill(Color.duckYellow).shadow(color: .ink, radius: 0, x: 1, y: 2) }
+            .overlay { shape.strokeBorder(Color.ink, lineWidth: 1.5).allowsHitTesting(false) }
+    }
+}
+
 struct InkRule: View {
     var variant = 0
     var weight: CGFloat = 2.1

@@ -10,10 +10,22 @@ struct FocusSetupView: View {
     @State private var dismissMotion = CardDismissMotion()
     @State private var minutes = FocusTimer.defaultMinutes
     @State private var startFailed = false
+    @State private var celebrationStarted: Date?
+    @State private var chosenApps: [ApplicationToken]?
+    @State private var pickerSelection = FamilyActivitySelection()
+    @State private var pickingApps = false
+    @State private var choosingScope = false
+    @State private var pendingPicker = false
+    @State private var blocksAll = false
+    @State private var invalidApps = false
+    @State private var pickerSeed = FamilyActivitySelection()
+    private var apps: [ApplicationToken] { chosenApps ?? model.manualFocus.apps ?? model.rules.map(\.token) }
+    private var hasApps: Bool { blocksAll || !apps.isEmpty || model.rehearsingFocus }
     @State private var editingDuration = false
     @AppStorage("nextFocusDuckPose") private var nextDuckPose = 0
     @State private var duckPose: Int?
-    private let duckHeight: CGFloat = 220
+    @Environment(\.verticalSizeClass) private var verticalSize
+    private var wide: Bool { verticalSize == .compact }
     // Each drawing meets the card at its own forearm contact point.
     private let duckPoses: [(asset: String, overlap: CGFloat)] = [
         ("FocusLedgeReady", 0.133),
@@ -33,12 +45,10 @@ struct FocusSetupView: View {
                     .onTapGesture(perform: closeCurrentCard)
                     .cardDismissDrag(track: trackDismissDrag, finish: finish)
                     .accessibilityHidden(true)
-                ViewThatFits(in: .vertical) {
-                    panel(asset: pose.asset, overlap: pose.overlap, finishDrag: finish)
-                        .fixedSize(horizontal: false, vertical: true)
-                    ScrollView { panel(asset: pose.asset, overlap: pose.overlap, finishDrag: finish) }
-                        .scrollBounceBehavior(.basedOnSize)
-                }
+                panel(asset: pose.asset, overlap: pose.overlap,
+                      duckHeight: wide ? 0 : min(220, max(0, geometry.size.height - 508)),
+                      finishDrag: finish)
+                .frame(maxWidth: wide ? 760 : 490)
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .offset(y: dismissMotion.offset)
                 .disabled(dismissMotion.isClosing)
@@ -46,25 +56,104 @@ struct FocusSetupView: View {
                 .accessibilityAction(.escape, closeCurrentCard)
             }
         }
+        .accessibilityHidden(celebrationStarted != nil)
+        .overlay {
+            if let celebrationStarted {
+                FocusFireworks(startedAt: celebrationStarted, voice: model.voice)
+            }
+        }
         .onAppear {
+            DurationOrientation.set("focus", visible: true)
             guard duckPose == nil else { return }
+            minutes = model.manualFocus.lastChoice ?? model.manualFocus.recent.last ?? FocusTimer.defaultMinutes
             let index = nextDuckPose % duckPoses.count
             duckPose = index
             nextDuckPose = (index + 1) % duckPoses.count
         }
+        .onDisappear { DurationOrientation.set("focus", visible: false) }
         .blur(radius: editingDuration ? 5 : 0)
         .accessibilityHidden(editingDuration)
         .overlay {
             if editingDuration {
-                NegotiationTimeView(title: model.voice("Custom", "自定义"),
+                NegotiationTimeView(title: model.voice("Set duration", "设定时长"),
                                     initialMinutes: minutes, idPrefix: "focus.custom", cancel: closeCurrentCard) {
-                    minutes = $0
+                    selectDuration($0)
                     editingDuration = false
                 }
             }
         }
+        .sheet(isPresented: $choosingScope, onDismiss: openPendingPicker) { scopeSheet }
+        .duckAppPicker(voice: model.voice, isPresented: $pickingApps, selection: $pickerSelection)
+        .onChange(of: pickingApps) { _, showing in
+            guard !showing, pickerSelection != pickerSeed else { return }
+            applyAppSelection()
+        }
+        .onChange(of: pickerSelection) { _, _ in
+            if !pickingApps && pickerSelection != pickerSeed { applyAppSelection() }
+        }
+        .alert(model.voice("Choose individual apps", "逐个选择 App"), isPresented: $invalidApps) {
+            Button(model.voice("OK", "好"), role: .cancel) {}
+        } message: {
+            Text(model.voice("Pick up to 50 apps, or choose All blockable apps in Focus Time.",
+                             "可逐个选最多 50 个 App，也可以在专注页选择「全部可屏蔽的 App」。"))
+        }
         .foregroundStyle(Color.ink)
         .disabled(model.changingFocus)
+    }
+
+    private func applyAppSelection() {
+        let tokens = pickerSelection.applicationTokens
+        startFailed = false
+        guard pickerSelection.categoryTokens.isEmpty, pickerSelection.webDomainTokens.isEmpty, tokens.count <= 50 else {
+            invalidApps = true
+            return
+        }
+        blocksAll = false
+        chosenApps = apps.filter(tokens.contains) + tokens.subtracting(apps)
+    }
+
+    private func openPendingPicker() {
+        guard pendingPicker else { return }
+        pendingPicker = false
+        var selection = FamilyActivitySelection()
+        if !blocksAll { selection.applicationTokens = Set(apps) }
+        pickerSeed = selection
+        pickerSelection = selection
+        pickingApps = true
+    }
+
+    private var scopeSheet: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                appsHeading
+                Spacer()
+                FocusCloseButton { choosingScope = false }
+            }
+            Button {
+                pendingPicker = true
+                choosingScope = false
+            } label: {
+                Label(model.voice("Choose individual apps", "逐个选择 App"), systemImage: "square.grid.2x2")
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("focus.pickIndividual")
+            InkRule(variant: 2, weight: 1)
+            Button {
+                blocksAll = true
+                startFailed = false
+                choosingScope = false
+            } label: {
+                Label(model.voice("All blockable apps", "全部可屏蔽的 App"), systemImage: "square.grid.3x3.fill")
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("focus.pickAll")
+        }
+        .font(supportingFont).foregroundStyle(Color.ink).buttonStyle(.plain)
+        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .presentationBackground(Color.paper)
+        .presentationDetents([.height(232)])
     }
 
     private func closeCurrentCard() {
@@ -77,7 +166,7 @@ struct FocusSetupView: View {
         dismissMotion.track(movement, reduceMotion: reduceMotion)
     }
 
-    private func panel(asset: String, overlap: CGFloat, finishDrag: @escaping (CGSize) -> Void) -> some View {
+    private func panel(asset: String, overlap: CGFloat, duckHeight: CGFloat, finishDrag: @escaping (CGSize) -> Void) -> some View {
         VStack(spacing: 0) {
             Image(asset)
                 .resizable().scaledToFit()
@@ -102,106 +191,131 @@ struct FocusSetupView: View {
     }
 
     private func setup(finishDrag: @escaping (CGSize) -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 23) {
+        VStack(alignment: .leading, spacing: wide ? 3 : 10) {
             HStack(alignment: .top, spacing: 3) {
                 Text(model.voice("FOCUS TIME.", "专注时间。"))
-                    .font(TypeStyle.headline(48))
+                    .font(TypeStyle.headline(wide ? 30 : 36))
                     .minimumScaleFactor(0.5).lineLimit(1)
+                    .background(alignment: .bottomLeading) {
+                        Canvas { context, size in
+                            var mark = Path()
+                            mark.move(to: CGPoint(x: 1, y: 6))
+                            mark.addQuadCurve(to: CGPoint(x: size.width - 1, y: 4),
+                                              control: CGPoint(x: size.width * 0.52, y: 2))
+                            context.stroke(mark, with: .color(.duckYellow.opacity(0.68)),
+                                           style: StrokeStyle(lineWidth: 11, lineCap: .round))
+                        }
+                        .frame(height: 12).padding(.horizontal, -3).offset(y: -2)
+                        .accessibilityHidden(true)
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                 FocusCloseButton(action: closeCurrentCard)
             }
             .cardDismissDrag(track: trackDismissDrag, finish: finishDrag)
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    Text(model.voice("How long?", "专注多久？")).font(supportingFont)
-                    Spacer(minLength: 12)
-                    let custom = !FocusTimer.durations.contains(minutes)
-                    FocusTextAction(title: custom ? model.voice.duration(minutes) : model.voice("Custom", "自定义"),
-                                    fillsWidth: false) {
-                        editingDuration = true
-                    }
-                    .accessibilityAddTraits(custom ? .isSelected : [])
-                    .accessibilityIdentifier("focus.duration.custom")
+            .padding(.bottom, wide ? 1 : 7)
+            focusControls
+        }
+        .padding(.horizontal, 20).padding(.top, wide ? 5 : 20).padding(.bottom, wide ? 5 : 16)
+    }
+
+    private var focusControls: some View {
+        VStack(alignment: .leading, spacing: wide ? 4 : 14) {
+            VStack(spacing: 0) {
+                InkRule(variant: 0, weight: 1.55)
+                if wide {
+                    HStack(spacing: 22) { durationSection; appsSection }
+                } else {
+                    durationSection
+                    InkRule(variant: 1, weight: 0.9)
+                    appsSection
                 }
-                HStack(spacing: 10) {
-                    ForEach(FocusTimer.durations, id: \.self) { duration in
-                        durationButton(duration)
-                    }
-                }
+                InkRule(variant: 2, weight: 0.9)
             }
-            InkRule(variant: 2, weight: 1.2)
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    appsHeading
-                    Spacer(minLength: 14)
-                    FocusAppIcons(tokens: model.rules.map(\.token))
+            startSection
+        }
+    }
+
+    private var settingsRowHeight: CGFloat { wide ? 48 : 56 }
+
+    private var durationSection: some View {
+        Button { editingDuration = true } label: {
+            HStack(spacing: 8) {
+                Text(model.voice("How long?", "专注多久？")).font(supportingFont)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
+                HStack(spacing: 5) {
+                    Text(model.voice.duration(minutes)).font(TypeStyle.headline(22))
+                        .lineLimit(1).minimumScaleFactor(0.72)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .bold))
                 }
-                VStack(alignment: .leading, spacing: 8) {
-                    appsHeading
-                    FocusAppIcons(tokens: model.rules.map(\.token))
-                }
+                .padding(.horizontal, 10)
+                .frame(minWidth: 104, minHeight: 37)
+                .limitsTimeKey()
             }
-            VStack(spacing: 8) {
-                InkButton(title: model.changingFocus ? model.voice("Starting…", "启动中…") : model.voice("Start focus", "开始专注"),
-                          disabled: model.changingFocus || !model.canShowFocus) {
-                    startFailed = false
-                    Task {
-                        if await model.startFocus(minutes: minutes) { dismiss() }
-                        else { startFailed = true }
-                    }
+            .frame(maxWidth: .infinity, minHeight: settingsRowHeight)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("focus.duration.custom")
+    }
+
+    private var appsSection: some View {
+        Button { choosingScope = true } label: {
+            HStack(spacing: 8) {
+                appsHeading.lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 4)
+                if blocksAll {
+                    Text(model.voice("All blockable apps", "全部可屏蔽的 App")).font(focusNoteFont)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                } else if let token = apps.first, apps.count == 1 {
+                    Label(token).font(focusNoteFont).lineLimit(1)
+                } else if hasApps {
+                    FocusAppIcons(tokens: apps, limit: 3, stacked: true)
+                } else {
+                    Text(model.voice("Choose apps", "选择 App")).font(focusNoteFont)
                 }
-                .overlay(alignment: .trailing) {
-                    FocusInkArrow().foregroundStyle(Color.paper).padding(.trailing, 18)
-                        .accessibilityHidden(true).allowsHitTesting(false)
-                }
-                .accessibilityIdentifier("focus.start")
-                TimelineView(.everyMinute) { context in
-                    let available = model.canRollFocusExit(at: context.date)
-                    Text(available
-                         ? model.voice("Leaving early won’t be that easy.", "想提前走，可没那么容易。")
-                         : model.voice("No early exit today.", "今天不能提前结束了。"))
-                        .font(focusNoteFont)
-                        .foregroundStyle(Color.mutedInk)
-                        .multilineTextAlignment(.center)
-                        .accessibilityIdentifier("focus.exitAllowance")
-                }
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.mutedInk)
             }
+            .frame(maxWidth: .infinity, minHeight: settingsRowHeight).contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("focus.chooseApps")
+        .buttonStyle(.plain)
+    }
+
+    private var startSection: some View {
+        VStack(spacing: 3) {
+            FocusStartControl(minutes: minutes, voice: model.voice) {
+                startFailed = false
+                let inherits = chosenApps == nil && model.manualFocus.apps == nil && !blocksAll
+                let started = await model.startFocus(minutes: minutes, apps: apps, inheritsLimits: inherits, blocksAll: blocksAll)
+                startFailed = !started
+                return started
+            } celebrate: {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    celebrationStarted = Date()
+                }
+            } finish: { dismiss() }
+            .disabled(!hasApps || !model.canOpenFocus || model.saving)
             if startFailed {
-                Text(model.voice("No focus block was started. Try again.", "专注拦截没有启动，请再试一次。"))
-                    .font(TypeStyle.note())
+                Text(model.voice("Couldn’t start. Try again.", "未能开始，请重试。"))
+                    .font(focusNoteFont).foregroundStyle(Color.mutedInk)
             }
         }
-        .padding(.horizontal, 20).padding(.top, 26).padding(.bottom, 18)
     }
 
     private var appsHeading: some View {
         Text(model.voice("Apps I’ll block", "会挡住这些 App")).font(supportingFont)
     }
 
-    private func durationButton(_ duration: Int) -> some View {
-        let selected = minutes == duration
-        return Button { minutes = duration } label: {
-            VStack(spacing: 0) {
-                Text((duration == 60 ? 1 : duration).formatted(.number.locale(Locale(identifier: model.language.code))))
-                    .font(TypeStyle.headline(34))
-                Text(duration == 60 ? model.voice("hour", "小时") : model.voice("min", "分钟"))
-                    .font(.custom("AvenirNextCondensed-DemiBold", size: 16, relativeTo: .body))
-                    .minimumScaleFactor(0.7).lineLimit(1)
-            }
-            .padding(.vertical, 4).frame(maxWidth: .infinity, minHeight: 63)
-            .background(selected ? Color.duckYellow : Color.paper, in: RoundedRectangle(cornerRadius: 8))
-            .background(alignment: .bottom) {
-                if selected { RoundedRectangle(cornerRadius: 8).fill(Color.ink).offset(y: 3) }
-            }
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.ink, lineWidth: selected ? 2.2 : 1.5))
-            .contentShape(Rectangle())
+    private func selectDuration(_ value: Int) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            minutes = value
+            model.chooseFocusDuration(value)
         }
-        .buttonStyle(PressStyle())
-        .accessibilityLabel(model.voice.duration(duration))
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("focus.duration.\(duration)")
     }
+
 }
 
 struct FocusRunningView: View {
@@ -259,11 +373,11 @@ struct FocusRunningView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     blockedLabel
-                    FocusAppIcons(tokens: session.apps)
+                    if session.blocksAll == true { Text(model.voice("All blockable apps", "全部可屏蔽的 App")) } else { FocusAppIcons(tokens: session.apps) }
                 }
                 VStack(spacing: 8) {
                     blockedLabel
-                    FocusAppIcons(tokens: session.apps)
+                    if session.blocksAll == true { Text(model.voice("All blockable apps", "全部可屏蔽的 App")) } else { FocusAppIcons(tokens: session.apps) }
                 }
             }
         }
@@ -1193,21 +1307,8 @@ private struct FocusTextAction: View {
     }
 }
 
-private struct FocusInkArrow: View {
-    var body: some View {
-        Path { path in
-            path.move(to: CGPoint(x: 1, y: 9))
-            path.addQuadCurve(to: CGPoint(x: 17, y: 8), control: CGPoint(x: 9, y: 8))
-            path.move(to: CGPoint(x: 11, y: 2))
-            path.addLines([CGPoint(x: 17, y: 8), CGPoint(x: 11, y: 14)])
-        }
-        .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        .frame(width: 18, height: 16)
-        .accessibilityHidden(true)
-    }
-}
 
-private struct FocusCloseButton: View {
+struct FocusCloseButton: View {
     @EnvironmentObject private var model: AppModel
     let action: () -> Void
 
@@ -1237,34 +1338,354 @@ private var focusNoteFont: Font {
     .custom("AvenirNextCondensed-DemiBold", size: 15, relativeTo: .footnote)
 }
 
-private struct FocusAppIcons: View {
+struct FocusAppIcons: View {
     @EnvironmentObject private var model: AppModel
     let tokens: [ApplicationToken]
 
+    var limit = 5
+    var stacked = false
+
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            icons(tokens)
-            VStack(alignment: .leading, spacing: 6) {
-                icons(Array(tokens.prefix(5)))
-                icons(Array(tokens.dropFirst(5)))
+        HStack(spacing: 6) {
+            icons(Array(tokens.prefix(limit)))
+            if tokens.count > limit {
+                Text("+\(tokens.count - limit)").font(focusNoteFont).foregroundStyle(Color.mutedInk)
             }
         }
     }
 
     private func icons(_ apps: [ApplicationToken]) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: stacked ? -5 : 7) {
             #if DEBUG && targetEnvironment(simulator)
-            if model.rehearsingFocus {
-                ForEach(["camera.fill", "music.note", "play.rectangle.fill"], id: \.self) { icon in
+            if apps.isEmpty && model.rehearsingFocus {
+                ForEach(Array(["camera.fill", "music.note", "play.rectangle.fill"].prefix(limit)), id: \.self) { icon in
                     Image(systemName: icon).font(.system(size: 14, weight: .medium))
                         .frame(width: 22, height: 22)
                 }
             }
             #endif
-            ForEach(apps, id: \.self) { token in
-                Label(token).labelStyle(.iconOnly).fixedSize()
+            ForEach(Array(apps.enumerated()), id: \.element) { index, token in
+                focusAppIcon(token, index: index)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder private func focusAppIcon(_ token: ApplicationToken, index: Int) -> some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if model.rehearsingFocus,
+           let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+           let image = UIImage(contentsOfFile: folder.appendingPathComponent("qa-icon-\(index).png").path) {
+            Image(uiImage: image).resizable().frame(width: 21, height: 21)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+        } else {
+            Label(token).labelStyle(.iconOnly).fixedSize()
+        }
+        #else
+        Label(token).labelStyle(.iconOnly).fixedSize()
+        #endif
+    }
+}
+
+private struct FocusStartControl: View {
+    let minutes: Int
+    let voice: Voice
+    let start: () async -> Bool
+    let celebrate: () -> Void
+    let finish: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.scenePhase) private var scenePhase
+    @GestureState private var touching = false
+    @State private var charging: Task<Void, Never>?
+    @State private var progress: CGFloat = 0
+    @State private var fortune = ""
+    @State private var drewFortune = false
+    @State private var pulse: CGFloat = 0
+    private let thumb: CGFloat = 46
+    private let pickupIntensity: CGFloat = 0.42
+    @State private var committing = false
+    @State private var feedback = UIImpactFeedbackGenerator(style: .medium)
+
+    var body: some View {
+        GeometryReader { geometry in
+            let travel = max(1, geometry.size.width - thumb - 8)
+            let offset = travel * progress
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.ink)
+                Text(voice("Slide to start", "右滑开始"))
+                    .font(TypeStyle.headline(22))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .padding(.horizontal, thumb + 8)
+                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(Color.paper).opacity(max(0, 1 - 4 * progress))
+                Canvas { context, size in
+                    context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.duckYellow))
+                    for tick in 0...Int(size.width / 5) {
+                        let height: CGFloat = tick.isMultiple(of: 5) ? 10 : 5
+                        let mark = CGRect(x: CGFloat(tick) * 5, y: 3, width: 1, height: height)
+                        context.fill(Path(mark), with: .color(.ink))
+                    }
+                }
+                .mask(alignment: .leading) {
+                    Rectangle().frame(width: committing ? geometry.size.width : progress > 0 ? offset + thumb / 2 : 0)
+                }
+                Text(fortune)
+                    .font(focusNoteFont.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .foregroundStyle(Color.ink)
+                    .padding(.leading, 15).padding(.top, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .mask(alignment: .leading) { Rectangle().frame(width: max(0, offset - 3)) }
+                    .accessibilityHidden(true)
+                Circle().fill(Color.duckYellow)
+                    .overlay { Circle().strokeBorder(Color.ink, lineWidth: 1.5) }
+                    .overlay {
+                        DuckFootSignature().overlay { DuckFootMark().stroke(Color.ink, lineWidth: 1.6) }
+                            .frame(width: 26, height: 26)
+                            .rotationEffect(.degrees(90))
+                    }
+                    .overlay {
+                        if !reduceMotion, charging != nil, !committing {
+                            Circle().strokeBorder(Color.paper.opacity(0.72 * pulse), lineWidth: 2).padding(3)
+                        }
+                    }
+                    .frame(width: thumb, height: thumb).offset(x: offset + 4)
+            }
+            .clipShape(Capsule())
+            .overlay { Capsule().strokeBorder(Color.ink, lineWidth: 2).allowsHitTesting(false) }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .updating($touching) { _, state, _ in state = true }
+                .onChanged { value in
+                    guard enabled, !committing, scenePhase == .active,
+                          value.startLocation.x <= thumb + 8 else { return }
+                    guard abs(value.translation.height) < 36 else { cancelCharge(); return }
+                    progress = slideFraction(value, travel: travel)
+                    if progress > 0.02, !drewFortune {
+                        fortune = FocusFortunes.draw(voice: voice)
+                        drewFortune = true
+                    }
+                    if progress >= 0.985 { commit() }
+                    else if charging == nil { beginCharge() }
+                }
+                .onEnded { value in
+                    if value.startLocation.x <= thumb + 8, abs(value.translation.height) < 36,
+                       slideFraction(value, travel: travel) >= 0.985 {
+                        commit()
+                    }
+                    cancelCharge()
+                })
+        }
+        .frame(height: 54)
+        .opacity(enabled || committing ? 1 : 0.48)
+        .onDisappear { charging?.cancel() }
+        .onChange(of: touching) { _, active in
+            if !active {
+                drewFortune = false
+                cancelCharge()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { cancelCharge() } }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(voice("Start focus", "开始专注"))
+        .accessibilityValue(voice.duration(minutes))
+        .accessibilityIdentifier("focus.start")
+        .accessibilityAction { commit() }
+    }
+
+    private func slideFraction(_ value: DragGesture.Value, travel: CGFloat) -> CGFloat {
+        return min(1, max(0, value.translation.width / travel))
+    }
+
+    private func beginCharge() {
+        feedback.impactOccurred(intensity: pickupIntensity)
+        feedback.prepare()
+        charging = Task { @MainActor in
+            var lastImpact = ProcessInfo.processInfo.systemUptime
+            var lastUpdate = lastImpact
+            var charge: CGFloat = 0
+
+            while !Task.isCancelled {
+                let now = ProcessInfo.processInfo.systemUptime
+                // Holding charges toward the ceiling at the thumb’s current position.
+                // Passing halfway feels strong, with the full impact reserved for the latch.
+                let ceiling = (0.13 + 0.21 * pow(progress, 0.8)) / 0.34
+                let response = 1 - exp(-4.3 * (now - lastUpdate))
+                charge = min(ceiling, charge + (ceiling - charge) * response)
+                lastUpdate = now
+
+                let interval = 0.08 - 0.035 * charge
+                if now - lastImpact >= interval {
+                    feedback.impactOccurred(intensity: pickupIntensity + 0.34 * charge)
+                    feedback.prepare()
+                    lastImpact = now
+                }
+                pulse = max(0, 1 - (now - lastImpact) / interval)
+                do { try await Task.sleep(for: .milliseconds(5)) }
+                catch { return }
+            }
+        }
+    }
+
+    private func cancelCharge() {
+        guard !committing else { return }
+        charging?.cancel()
+        charging = nil
+        pulse = 0
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.17)) { progress = 0 }
+    }
+
+    private func commit() {
+        guard enabled, !committing else { return }
+        charging?.cancel()
+        charging = nil
+        committing = true
+        progress = 1
+        feedback.impactOccurred(intensity: 0.82)
+        Task { @MainActor in
+            if await start() {
+                celebrate()
+                try? await Task.sleep(for: .seconds(2))
+                finish()
+            } else {
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
+                committing = false
+                cancelCharge()
+            }
+        }
+    }
+}
+
+private struct FocusFireworks: View {
+    let startedAt: Date
+    let voice: Voice
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ZStack {
+            Color.paper.ignoresSafeArea()
+            if !reduceMotion {
+                TimelineView(.animation) { timeline in
+                    let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
+                    Canvas { context, size in
+                        burst(context, center: CGPoint(x: size.width * 0.50, y: size.height * 0.34),
+                              elapsed: elapsed, scale: 1)
+                        burst(context, center: CGPoint(x: size.width * 0.24, y: size.height * 0.48),
+                              elapsed: elapsed - 0.19, scale: 0.64)
+                        burst(context, center: CGPoint(x: size.width * 0.76, y: size.height * 0.50),
+                              elapsed: elapsed - 0.34, scale: 0.69)
+                    }.accessibilityHidden(true)
+                }
+            }
+            VStack(spacing: 10) {
+                DuckFootSignature().frame(width: 32, height: 32)
+                Text(voice("You’re in!", "专注开始！"))
+                    .font(TypeStyle.headline(42))
+                    .accessibilityIdentifier("focus.celebration")
+            }
+            .foregroundStyle(Color.ink)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .offset(y: 48)
+        }
+        .accessibilityAddTraits(.isModal)
+        .transition(.opacity)
+    }
+
+    private func burst(_ context: GraphicsContext, center: CGPoint, elapsed: Double, scale: CGFloat) {
+        guard elapsed >= 0, elapsed < 1.16 else { return }
+        let age = elapsed / 1.16
+        let spread = 1 - pow(1 - age, 3)
+        let colors: [Color] = [.duckYellow, Color(red: 0.78, green: 0.31, blue: 0.19), .ink]
+        for ray in 0..<26 {
+            let angle = Double(ray) * .pi * 2 / 26
+            let radius = (54 + CGFloat((ray * 29) % 60)) * scale
+            let direction = CGVector(dx: cos(angle), dy: sin(angle))
+            let tail = max(0, spread - (0.09 + CGFloat(ray % 4) * 0.025))
+            let fall = 25 * pow(age, 2)
+            var line = Path()
+            line.move(to: CGPoint(x: center.x + direction.dx * radius * tail,
+                                 y: center.y + direction.dy * radius * tail + fall))
+            line.addLine(to: CGPoint(x: center.x + direction.dx * radius * spread,
+                                     y: center.y + direction.dy * radius * spread + fall))
+            context.stroke(line, with: .color(colors[ray % colors.count].opacity(1 - age)),
+                           style: StrokeStyle(lineWidth: ray.isMultiple(of: 4) ? 3 : 1.45, lineCap: .round))
+        }
+    }
+}
+
+@MainActor
+private enum FocusFortunes {
+    private static let lines: [(english: String, chinese: String)] = [
+        ("Tabs can wait.", "网页标签先排队。"),
+        ("The feed can sulk.", "让信息流自己生闷气。"),
+        ("Scroll break. Plot twist.", "剧情反转：不刷了。"),
+        ("Tiny quest. Big quack.", "任务虽小，嘎声够响。"),
+        ("The memes won’t molt.", "梗图又不会换羽毛。"),
+        ("Not every ping is a plot.", "叮一声，不等于有剧情。"),
+        ("The group chat will cope.", "群聊自己能撑一会儿。"),
+        ("Out of office. In a pond.", "暂离工位，人在池塘。"),
+        ("Look busy. Be focused.", "假装很忙，顺便真专注。"),
+        ("Your thumb gets PTO.", "给你的拇指放个假。"),
+        ("The drama can marinate.", "八卦先腌一会儿。"),
+        ("One thing. Weird, right?", "只做一件事。稀奇吧？"),
+        ("Offline looks good on you.", "你离线的样子挺帅。"),
+        ("The pond has no Wi-Fi.", "池塘里没有 Wi-Fi。"),
+        ("Your feed can fetch itself.", "让信息流自己玩去。"),
+        ("Less scroll. More stroll.", "少刷两下，多走两步。"),
+        ("I’ll guard the nonsense.", "那些乱七八糟我看着。"),
+        ("Go do the good bit.", "去做你真想做的那部分。"),
+        ("The internet can blink.", "互联网也该眨眨眼。"),
+        ("Your brain called dibs.", "你的脑子先占位了。"),
+        ("A little less chaos, please.", "麻烦混乱小声一点。"),
+        ("Give the algorithm a nap.", "让算法打个盹。"),
+        ("This is your quiet cameo.", "轮到你客串一会儿安静。"),
+        ("Not today, endless feed.", "无限滚动，今天免了。"),
+        ("Future you says quack.", "未来的你说了声嘎。"),
+        ("Go make a tiny dent.", "先啃一小口。"),
+        ("Quack now. Scroll later.", "先嘎一声，待会儿再刷。"),
+        ("Boredom has good ideas.", "无聊也会出主意。"),
+        ("Put one thought in charge.", "挑一个念头当班长。"),
+        ("Big pond. One ripple.", "池塘很大，先荡个小波纹。"),
+        ("A rare, unbothered minute.", "难得一分钟没人烦。"),
+        ("Somebody mute the plot.", "来个人把剧情静音。"),
+        ("No ducks were distracted.", "本轮没有鸭子被分心。"),
+        ("Your thumb can unionize.", "拇指都想成立工会了。"),
+        ("Slow is still moving.", "慢一点，也是在往前。"),
+        ("Penguins can’t scroll.", "企鹅都刷不了手机。"),
+        ("One task is plenty.", "一件事就够忙的了。"),
+        ("Go be hard to interrupt.", "去忙点不容易被打断的。"),
+        ("The ducks have the watch.", "鸭子接班，你去忙。"),
+        ("Save some chaos for later.", "留点混乱给以后吧。"),
+        ("The void can wait its turn.", "虚空也得排队。"),
+        ("The plot has room to breathe.", "给剧情留口气。"),
+        ("You can miss a meme.", "错过一张梗图也行。"),
+        ("Your focus looks suspicious.", "你这么专注，有点可疑。"),
+        ("Pond mode: suspiciously calm.", "池塘模式：安静得可疑。"),
+        ("Do it for the duck.", "就当给鸭子个面子。"),
+        ("I heard that notification.", "那声通知，我听见了。"),
+        ("Plot armor for your brain.", "给脑子穿件主角护甲。"),
+        ("A quack beats a ping.", "一声嘎胜过一声叮。"),
+        ("No scrolls were harmed.", "没有一条动态因此受伤。"),
+    ]
+    private static var deck: [Int] = []
+    private static var previous: Int?
+
+    static func draw(voice: Voice) -> String {
+        if deck.isEmpty {
+            deck = Array(lines.indices).shuffled()
+            if deck.last == previous {
+                deck.swapAt(0, deck.count - 1)
+            }
+        }
+        let index = deck.removeLast()
+        previous = index
+        let line = lines[index]
+        if voice.language == .traditional {
+            return line.chinese.applyingTransform(StringTransform("Simplified-Traditional"), reverse: false) ?? line.chinese
+        }
+        return voice(line.english, line.chinese)
     }
 }

@@ -288,6 +288,7 @@ import DeviceActivity
         Monitoring.disable()
         try checkFocus(a: a, b: b)
         try checkUsageAndEarlyExit()
+        try checkScheduledFocus()
         print("PASS: \(checks) multi-app checks against production Monitoring with fake system delivery")
     }
 
@@ -371,6 +372,35 @@ import DeviceActivity
         } catch FocusTimer.Failure.selection {}
         expect(DeviceActivityCenter.registrations.keys.allSatisfy { !$0.rawValue.hasPrefix("focus.") },
                "an app list changed since preview cancels the unused registration")
+
+        try FocusTimer.start(minutes: 45, apps: [b.token], inheritsLimits: false)
+        let manual = SharedStore.protection.focus!
+        expect(manual.apps == [b.token] && FocusTimer.store.shield.applications == [b.token],
+               "an explicit manual selection shields only the previewed apps")
+        try FocusTimer.end(manual)
+        var preferences = ManualFocusPreferences()
+        expect(preferences.shortcuts == [15,25,60], "first focus presets")
+        for minutes in [1,85,745,1440,85] { preferences.choose(minutes) }
+        expect(preferences.shortcuts == [1440,745,85] && preferences.lastChoice == 85, "selecting the third shortcut preserves every position")
+        preferences.record(minutes: 1, apps: [a.token])
+        let restored = try JSONDecoder().decode(ManualFocusPreferences.self, from: JSONEncoder().encode(preferences))
+        expect(restored.shortcuts == [1,1440,745] && restored.apps == [a.token], "one-minute choice survives reload")
+        for count in [0,1,3,50] {
+            let tokens = (0..<count).map { ApplicationToken("manual-" + String($0)) }
+            if count == 0 {
+                do { try FocusTimer.start(minutes: 1, apps: [], inheritsLimits: false); fatalError("empty focus started") }
+                catch FocusTimer.Failure.selection {}
+            } else {
+                let scoped = try FocusTimer.start(minutes: 1, apps: tokens, inheritsLimits: false)
+                expect(FocusTimer.store.shield.applications == Set(tokens), "manual shield matches count")
+                try FocusTimer.end(scoped)
+            }
+        }
+        let all = try FocusTimer.start(minutes: 1, apps: [], inheritsLimits: false, blocksAll: true)
+        try FocusTimer.reconcile(authorized: true)
+        expect(FocusTimer.blocks(a.token) && FocusTimer.store.shield.applicationCategories == .all(except: []), "all mode survives reconcile")
+        try FocusTimer.end(all)
+        expect(FocusTimer.store.shield.applicationCategories == nil, "all shield clears")
 
         try FocusTimer.start(minutes: 15, apps: selection)
         let first = SharedStore.protection.focus!

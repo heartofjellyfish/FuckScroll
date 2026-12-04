@@ -227,10 +227,7 @@ struct SetupView: View {
                     }
                 }
             }
-            .familyActivityPicker(
-                headerText: model.voice("Open a category and pick individual apps.", "展开分类，逐个选择 App。"),
-                isPresented: $showPicker, selection: $model.selection
-            )
+            .duckAppPicker(voice: model.voice, isPresented: $showPicker, selection: $model.selection)
             .onChange(of: model.selection) { _, _ in
                 // The picker can publish its final selection after dismissing.
                 if !showPicker { finishPicking() }
@@ -623,9 +620,12 @@ struct SetupView: View {
     }
 
     private func timeChip(_ field: String, id: String, index: Int, value: Binding<Int>, choices: [Int]) -> some View {
+        let historyKey = "limits.duration.recent." + id
+        let recent = UserDefaults.standard.array(forKey: historyKey) as? [Int] ?? []
         let formatted = model.voice.duration(value.wrappedValue)
         let styled = durationLabel(value.wrappedValue, numberSize: value.wrappedValue >= 60 ? 22 : 26, unitSize: 15)
         let update: (Int) -> Void = { next in
+                    UserDefaults.standard.set(Array(([next] + recent.filter { $0 != next }).prefix(3)), forKey: historyKey)
                     let old = value.wrappedValue
                     guard next != old else { return }
                     let wasLenient = restingPose == .look
@@ -644,7 +644,7 @@ struct SetupView: View {
                     }
                     previousEdit = (id, index, old)
         }
-        let availableChoices = Array(Set(choices + [value.wrappedValue])).sorted()
+        let availableChoices = recent + Array(Set(choices + [value.wrappedValue]).subtracting(recent)).sorted()
         return VStack(spacing: 2) {
             if sizeCategory.isAccessibilitySize { Text(field).font(.caption) }
             let chipID = "setup." + id + ".\(index)"
@@ -671,8 +671,7 @@ struct SetupView: View {
                     Text(styled).font(.custom("AvenirNextCondensed-DemiBold", size: 15)).lineLimit(2).multilineTextAlignment(.center).minimumScaleFactor(0.85)
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
                 }.frame(width: chipWidth, height: 37)
-                    .background { RoundedRectangle(cornerRadius: 5).fill(Color.duckYellow).shadow(color: .ink, radius: 0, x: 1, y: 2) }
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.ink, lineWidth: 1.5))
+                    .limitsTimeKey()
                     .frame(minHeight: 46)
             }
             .accessibilityLabel(field).accessibilityValue(formatted).accessibilityIdentifier(chipID)
@@ -862,6 +861,7 @@ struct NegotiationTimeView: View {
                 .accessibilityHidden(true)
             VStack(spacing: 0) {
                 Spacer(minLength: 6)
+                if geometry.size.height > 450 {
                 Image(duckAsset ?? "CustomDuckThinking")
                     .resizable().scaledToFit()
                     .frame(width: min(geometry.size.width * 0.60, geometry.size.height * 0.32),
@@ -870,6 +870,7 @@ struct NegotiationTimeView: View {
                     .padding(.bottom, -25)
                     .zIndex(1)
                     .allowsHitTesting(false).accessibilityHidden(true)
+                }
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     if let token {
@@ -885,17 +886,17 @@ struct NegotiationTimeView: View {
                     .overlay {
                         NegotiationHeaderPan(track: trackDismissDrag, finish: finishDrag) {
                             dismissMotion.reset(reduceMotion: reduceMotion)
-                        }.accessibilityHidden(true)
+                        }.padding(.trailing, 54).accessibilityHidden(true)
                     }
                     .overlay(alignment: .trailing) {
                     Button(action: cancel) {
                         Image(systemName: "xmark").font(.system(size: 20, weight: .heavy))
-                            .frame(width: 44, height: 44)
+                            .frame(width: 52, height: 48).contentShape(Rectangle())
                     }.accessibilityLabel(model.voice("Cancel", "取消"))
                         .accessibilityIdentifier(idPrefix + ".cancel")
                 }
 
-                PaperDurationWheels(hours: $hours, minutes: $minutes, idPrefix: idPrefix)
+                PaperDurationWheels(hours: $hours, minutes: $minutes, idPrefix: idPrefix, compact: geometry.size.height <= 450)
 
                 VStack(spacing: 8) {
                     if let inputError {
@@ -929,12 +930,13 @@ struct NegotiationTimeView: View {
                     .onTapGesture {}
                     .accessibilityHidden(true)
             }
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.ink, lineWidth: 1.7))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.ink, lineWidth: 1.7).allowsHitTesting(false))
             .background {
                 RoundedRectangle(cornerRadius: 9).fill(Color.ink).offset(x: 1, y: 3)
             }
                 Spacer(minLength: 6)
             }
+            .frame(maxWidth: 490)
             .padding(.horizontal, 15).padding(.bottom, 10)
             .offset(y: dismissMotion.offset)
             .disabled(dismissMotion.isClosing)
@@ -945,12 +947,14 @@ struct NegotiationTimeView: View {
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, cancel)
         .onAppear {
+            DurationOrientation.set("wheel", visible: true)
             guard duckAsset == nil else { return }
             duckAsset = nextFoldedPose ? "CustomDuckFolded" : "CustomDuckThinking"
             nextFoldedPose.toggle()
             hours = initialMinutes / 60
             minutes = initialMinutes % 60
         }
+        .onDisappear { DurationOrientation.set("wheel", visible: false) }
         .onChange(of: total) { _, _ in inputError = nil }
     }
 
@@ -1006,6 +1010,7 @@ struct PaperDurationWheels: View {
     @Binding var hours: Int
     @Binding var minutes: Int
     let idPrefix: String
+    var compact = false
 
     var body: some View {
         let hoursLabel = model.voice("Hours", "小时")
@@ -1026,6 +1031,7 @@ struct PaperDurationWheels: View {
                                label: minutesLabel, identifier: "\(idPrefix).minutes")
                     .disabled(hours == maximumHours).opacity(hours == maximumHours ? 0.35 : 1)
             }
+            .frame(height: compact ? 144 : 240).clipped()
             .padding(.horizontal, 20)
             .background(alignment: .center) {
                 RoundedRectangle(cornerRadius: 4).fill(Color.duckYellow).frame(height: 52)
@@ -1039,7 +1045,7 @@ struct PaperDurationWheels: View {
     }
 }
 
-private struct PaperTimeWheel: View {
+struct PaperTimeWheel: View {
     @Binding var value: Int
     let values: ClosedRange<Int>
     let label: String
@@ -1110,8 +1116,7 @@ private struct PaperWheelScroll: UIViewRepresentable {
                                        targetContentOffset: UnsafeMutablePointer<CGPoint>) {
             guard let wheel = scrollView as? PaperWheelScrollView, control.isEnabled else { return }
             let current = wheel.contentOffset.y
-            let coast = PaperWheelScrollView.rowHeight * 3
-            let target = min(current + coast, max(current - coast, targetContentOffset.pointee.y))
+            let target = targetContentOffset.pointee.y
             let number = wheel.number(at: control.reduceMotion ? current : target)
             targetContentOffset.pointee.y = wheel.offset(for: number)
             commit(number)
@@ -1172,7 +1177,7 @@ private final class PaperWheelScrollView: UIScrollView {
         showsHorizontalScrollIndicator = false
         bounces = false
         scrollsToTop = false
-        decelerationRate = .fast
+        decelerationRate = .normal
         accessibilityElementsHidden = true
         rows.forEach(addSubview)
     }
@@ -1234,5 +1239,12 @@ private struct AppLockMark: View {
         }
         .frame(width: 15, height: 16).rotationEffect(.degrees(-5))
         .accessibilityHidden(true).allowsHitTesting(false)
+    }
+}
+
+extension View {
+    func duckAppPicker(voice: Voice, isPresented: Binding<Bool>, selection: Binding<FamilyActivitySelection>) -> some View {
+        familyActivityPicker(headerText: voice("Open a category and pick individual apps.", "展开分类，逐个选择 App。"),
+                             isPresented: isPresented, selection: selection)
     }
 }

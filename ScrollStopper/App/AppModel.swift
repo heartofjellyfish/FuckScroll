@@ -71,6 +71,7 @@ final class AppModel: ObservableObject {
     }
     var voice: Voice { Voice(language: language) }
     var resting: Bool { session.isResting(at: Date()) }
+    var canOpenFocus: Bool { canShowFocus || (authorized && !stateUnavailable && onboarded) }
     var canShowFocus: Bool { authorized && !stateUnavailable && (!rules.isEmpty || rehearsingFocus) }
     func canRollFocusExit(at now: Date) -> Bool {
         FocusTimer.dailyChanceAvailable(lastUsed: focusExitRoll?.rolledAt, at: now)
@@ -161,24 +162,40 @@ final class AppModel: ObservableObject {
         if let id = states.restingIDs(at: Date()).first { session = states.values[id] ?? SessionState() }
         else { session = states.values.values.first(where: { $0.monitoringError != nil }) ?? SessionState() }
     }
-    func startFocus(minutes: Int) async -> Bool {
-        guard FocusTimer.minuteRange.contains(minutes), canShowFocus, !changingFocus, !saving else { return false }
+    private static let focusPreferencesKey = "manualFocusPreferences.v1"
+    @Published private(set) var manualFocus = UserDefaults.standard.data(forKey: AppModel.focusPreferencesKey)
+        .flatMap { try? JSONDecoder().decode(ManualFocusPreferences.self, from: $0) } ?? ManualFocusPreferences()
+
+    func chooseFocusDuration(_ minutes: Int) {
+        manualFocus.choose(minutes)
+        persistManualFocus()
+    }
+
+    private func persistManualFocus() {
+        guard !rehearsingFocus, let data = try? JSONEncoder().encode(manualFocus) else { return }
+        UserDefaults.standard.set(data, forKey: Self.focusPreferencesKey)
+    }
+
+    func startFocus(minutes: Int, apps: [ApplicationToken], inheritsLimits: Bool, blocksAll: Bool) async -> Bool {
+        guard FocusTimer.minuteRange.contains(minutes), canOpenFocus, (blocksAll || !apps.isEmpty || rehearsingFocus), !changingFocus, !saving else { return false }
         #if DEBUG && targetEnvironment(simulator)
         if rehearsingFocus {
-            focusSession = FocusTimer.scheduledSession(activityID: UUID().uuidString, minutes: minutes, apps: [], after: Date())
+            focusSession = FocusTimer.scheduledSession(activityID: UUID().uuidString, minutes: minutes, apps: apps, after: Date())
+            manualFocus.record(minutes: minutes, apps: apps)
             return true
         }
         #endif
         changingFocus = true
         defer { changingFocus = false }
-        let apps = rules.map(\.token)
         let started = await Task.detached {
-            try? FocusTimer.start(minutes: minutes, apps: apps)
+            try? FocusTimer.start(minutes: minutes, apps: apps, inheritsLimits: inheritsLimits, blocksAll: blocksAll)
         }.value
         guard let started else {
             refresh()
             return false
         }
+        manualFocus.record(minutes: minutes, apps: apps)
+        persistManualFocus()
         focusSession = started
         return true
     }

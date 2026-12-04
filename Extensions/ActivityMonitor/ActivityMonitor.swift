@@ -2,6 +2,7 @@ import DeviceActivity
 
 final class ActivityMonitor: DeviceActivityMonitor {
     override func intervalDidStart(for activity: DeviceActivityName) {
+        if FocusSchedules.handles(activity) { return }
         #if DEBUG
         if activity.rawValue.hasPrefix(UsageProbe.prefix) { UsageProbe.record("interval-start", activity: activity.rawValue) }
         #endif
@@ -13,7 +14,7 @@ final class ActivityMonitor: DeviceActivityMonitor {
         Monitoring.reachedThreshold(event: event, activity: activity)
     }
     override func intervalDidEnd(for activity: DeviceActivityName) {
-        if FocusTimer.intervalEnded(activity) || ReminderTrial.intervalEnded(activity) { return }
+        if FocusSchedules.handles(activity) || FocusTimer.intervalEnded(activity) || ReminderTrial.intervalEnded(activity) { return }
         #if DEBUG
         if activity.rawValue.hasPrefix(UsageProbe.prefix) {
             UsageProbe.record("interval-end", activity: activity.rawValue)

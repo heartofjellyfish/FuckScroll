@@ -3,7 +3,18 @@ import FamilyControls
 
 @main
 struct ScrollStopperApp: App {
+    @UIApplicationDelegateAdaptor(DurationOrientation.self) private var orientation
     @StateObject private var model = AppModel()
+    #if DEBUG
+    init() {
+        if ProcessInfo.processInfo.arguments.contains("--reset-manual-focus") {
+            do {
+                if let session = try SharedStore.loadProtection().focus { try FocusTimer.end(session) }
+                print("Manual focus cleared:", try SharedStore.loadProtection().focus == nil)
+            } catch { print("Manual focus reset failed:", error) }
+        }
+    }
+    #endif
     var body: some Scene {
         WindowGroup {
             RootView().environmentObject(model).environment(\.locale, Locale(identifier: model.language.code))
@@ -49,6 +60,9 @@ struct RootView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             model.recordForeground(phase == .active)
             if phase == .active { ReminderTrial.cancel(); receiveReveal(); model.refresh() }
+            if phase == .active && model.authorized && !model.isRehearsal {
+                Task.detached { FocusSchedules.restore() }
+            }
             if phase == .background { model.firstDutyThisVisit = false }
         }
         .task(id: scenePhase) {
@@ -101,4 +115,22 @@ struct RootView: View {
         reveal = request
     }
 
+}
+
+@MainActor
+final class DurationOrientation: NSObject, UIApplicationDelegate {
+    private static var surfaces = Set<String>()
+    private static var mask: UIInterfaceOrientationMask { surfaces.isEmpty ? .portrait : .allButUpsideDown }
+
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.mask }
+
+    static func set(_ surface: String, visible: Bool) {
+        if visible { surfaces.insert(surface) } else { surfaces.remove(surface) }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            let root = scene.keyWindow?.rootViewController
+            root?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            root?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            if surfaces.isEmpty { scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) }
+        }
+    }
 }
