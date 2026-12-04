@@ -67,8 +67,12 @@ final class ScrollStopperUITests: XCTestCase {
         tap("home.focus")
         let start = app.buttons["focus.start"]
         let duration = app.buttons["focus.duration.custom"]
+        let apps = app.buttons["focus.chooseApps"]
         let startFrame = start.frame
         let durationFrame = duration.frame
+        let appsFrame = apps.frame
+        XCTAssertEqual(appsFrame.height, durationFrame.height, accuracy: 1)
+        record("focus-app-scope-before-all")
         tap("focus.chooseApps")
         tap("focus.pickAll")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(
@@ -76,6 +80,7 @@ final class ScrollStopperUITests: XCTestCase {
         )).firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(start.isEnabled)
         XCTAssertEqual(duration.frame, durationFrame)
+        XCTAssertEqual(apps.frame, appsFrame)
         XCTAssertEqual(start.frame, startFrame)
         record("focus-all-apps")
     }

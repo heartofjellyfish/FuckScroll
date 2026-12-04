@@ -308,7 +308,7 @@ struct SetupView: View {
                 if let name = Application(token: token).localizedDisplayName, !name.isEmpty {
                     Text(name)
                 } else {
-                    Label(token).labelStyle(.titleOnly)
+                    Label(token).labelStyle(.titleOnly).frame(height: 28).clipped()
                 }
             }.id(token)
         }

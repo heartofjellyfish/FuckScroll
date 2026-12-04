@@ -20,11 +20,14 @@ struct FocusSetupView: View {
     @State private var invalidApps = false
     @State private var pickerSeed = FamilyActivitySelection()
     private var apps: [ApplicationToken] { chosenApps ?? model.manualFocus.apps ?? model.rules.map(\.token) }
-    private var hasApps: Bool { blocksAll || !apps.isEmpty || model.rehearsingFocus }
+    private var hasApps: Bool {
+        blocksAll || !apps.isEmpty || (model.rehearsingFocus && chosenApps == nil && model.manualFocus.apps == nil)
+    }
     @State private var editingDuration = false
     @AppStorage("nextFocusDuckPose") private var nextDuckPose = 0
     @State private var duckPose: Int?
     @Environment(\.verticalSizeClass) private var verticalSize
+    @ScaledMetric(relativeTo: .body) private var settingsTextHeight = 20.0
     private var wide: Bool { verticalSize == .compact }
     // Each drawing meets the card at its own forearm contact point.
     private let duckPoses: [(asset: String, overlap: CGFloat)] = [
@@ -236,7 +239,7 @@ struct FocusSetupView: View {
         }
     }
 
-    private var settingsRowHeight: CGFloat { wide ? 48 : 56 }
+    private var settingsRowHeight: CGFloat { (wide ? 48 : 56) + max(0, settingsTextHeight - 20) }
 
     private var durationSection: some View {
         Button { editingDuration = true } label: {
@@ -253,7 +256,7 @@ struct FocusSetupView: View {
                 .frame(minWidth: 104, minHeight: 37)
                 .limitsTimeKey()
             }
-            .frame(maxWidth: .infinity, minHeight: settingsRowHeight)
+            .frame(maxWidth: .infinity).frame(height: settingsRowHeight)
             .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("focus.duration.custom")
     }
@@ -261,13 +264,24 @@ struct FocusSetupView: View {
     private var appsSection: some View {
         Button { choosingScope = true } label: {
             HStack(spacing: 8) {
-                appsHeading.lineLimit(1).minimumScaleFactor(0.8)
+                appsHeading.lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
                 Spacer(minLength: 4)
                 if blocksAll {
                     Text(model.voice("All blockable apps", "全部可屏蔽的 App")).font(focusNoteFont)
                         .lineLimit(1).minimumScaleFactor(0.8)
                 } else if let token = apps.first, apps.count == 1 {
-                    Label(token).font(focusNoteFont).lineLimit(1)
+                    HStack(spacing: 6) {
+                        FocusAppIcons(tokens: [token], limit: 1).accessibilityHidden(true)
+                        Group {
+                            if let name = Application(token: token).localizedDisplayName, !name.isEmpty {
+                                Text(name)
+                            } else {
+                                Label(token).labelStyle(.titleOnly)
+                            }
+                        }
+                        .font(focusNoteFont).lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(height: max(24, settingsTextHeight)).clipped()
+                    }
                 } else if hasApps {
                     FocusAppIcons(tokens: apps, limit: 3, stacked: true)
                 } else {
@@ -276,7 +290,7 @@ struct FocusSetupView: View {
                 Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.mutedInk)
             }
-            .frame(maxWidth: .infinity, minHeight: settingsRowHeight).contentShape(Rectangle())
+            .frame(maxWidth: .infinity).frame(height: settingsRowHeight).contentShape(Rectangle())
         }
         .accessibilityIdentifier("focus.chooseApps")
         .buttonStyle(.plain)
@@ -1372,18 +1386,21 @@ struct FocusAppIcons: View {
     }
 
     @ViewBuilder private func focusAppIcon(_ token: ApplicationToken, index: Int) -> some View {
-        #if DEBUG && targetEnvironment(simulator)
-        if model.rehearsingFocus,
-           let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
-           let image = UIImage(contentsOfFile: folder.appendingPathComponent("qa-icon-\(index).png").path) {
-            Image(uiImage: image).resizable().frame(width: 21, height: 21)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
-        } else {
+        Group {
+            #if DEBUG && targetEnvironment(simulator)
+            if model.rehearsingFocus,
+               let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+               let image = UIImage(contentsOfFile: folder.appendingPathComponent("qa-icon-\(index).png").path) {
+                Image(uiImage: image).resizable().frame(width: 21, height: 21)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+            } else {
+                Label(token).labelStyle(.iconOnly).fixedSize()
+            }
+            #else
             Label(token).labelStyle(.iconOnly).fixedSize()
+            #endif
         }
-        #else
-        Label(token).labelStyle(.iconOnly).fixedSize()
-        #endif
+        .frame(width: 22, height: 22).clipped()
     }
 }
 
